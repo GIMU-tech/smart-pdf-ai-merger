@@ -1,5 +1,4 @@
-import React, { useState, useRef } from 'react';
-import { PDFDocument } from 'pdf-lib';
+import React, { useEffect, useReducer, useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import JSZip from 'jszip';
 import {
@@ -11,7 +10,6 @@ import {
   CheckCircle2,
   FolderOpen,
   ChevronRight,
-  Home,
   ArrowRight,
   Files,
   FileOutput,
@@ -26,17 +24,35 @@ import {
   Braces,
   Plus,
   Settings,
-  MoreHorizontal,
   ArrowUp,
   ArrowDown,
+  Paperclip,
+  Sparkles,
+  History,
+  Minus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  FileCheck2,
 } from 'lucide-react';
 import { cn } from './lib/utils';
 import { moveSelectedItemsAroundTarget, moveSelectedItemsToPosition } from './lib/listOrder';
 import { CompareTab } from './features/compare/CompareTab';
+import {
+  PreflightTab,
+  type PreflightWorkflowCompletion,
+} from './features/preflight/PreflightTab';
+import {
+  createPreflightResultHandoff,
+  createPreflightWorkflowHandoff,
+  type PreflightWorkHandoff,
+} from './features/preflight/preflightHandoff';
 import { IllustratorViewerTab } from './features/illustrator/IllustratorViewerTab';
-import { ImageToolkitTab } from './features/images/ImageToolkitTab';
+import {
+  ImageToolkitTab,
+  type ImageWorkflowCompletion,
+} from './features/images/ImageToolkitTab';
 import type { ImageToolMode } from './features/images/types';
-import { GifStudioTab } from './features/gif-studio/GifStudioTab';
+import { GifStudioTab, type GifWorkflowCompletion } from './features/gif-studio/GifStudioTab';
 import { getLayoutMode } from './app/layoutMode';
 import type { AppTab } from './app/navigation';
 import { AppShell } from './ui/shell/AppShell';
@@ -48,7 +64,62 @@ import { Panel, PanelContent, PanelFooter, PanelHeader } from './ui/primitives/P
 import { FileWorkflowGate } from './ui/workflow/FileWorkflowGate';
 import { NewWorkButton } from './ui/workflow/NewWorkButton';
 import { EditableOrderNumber } from './ui/workflow/EditableOrderNumber';
-import { GANI_FLOW_MARK_URL, GaniFlowLogo } from './ui/brand/GaniFlowLogo';
+import { GaniFlowLogo } from './ui/brand/GaniFlowLogo';
+import {
+  requestAssistantTurn,
+  type CompactConversationMessage,
+  workPlanTargetForTool,
+  WORK_PLAN_TOOL_TARGETS,
+} from './features/home/workPlan';
+import {
+  createImageWorkflowHandoff,
+  type ImageWorkHandoff,
+} from './features/home/workHandoff';
+import {
+  createGifWorkflowHandoff,
+  createViewerWorkflowHandoff,
+  type GifWorkHandoff,
+  type ViewerWorkflowCompletion,
+  type ViewerWorkHandoff,
+} from './features/home/gifWorkHandoff';
+import { AssistantConversation } from './features/home/AssistantConversation';
+import {
+  conversationReducer,
+  createConversationState,
+  type ConversationState,
+} from './features/home/conversationState';
+import {
+  loadConversationHistory,
+  prepareWorkflowRetry,
+  restoreConversation,
+  saveConversation,
+  type ConversationStorageAdapter,
+  type StoredConversation,
+} from './features/home/conversationPersistence';
+import {
+  adaptWorkPlanToWorkflow,
+  formatWorkflowPreflightIssue,
+  getWorkflowPreflightIssue,
+} from './features/home/workflowPlanAdapter';
+import { InMemoryArtifactRepository } from './features/assistant/workflow/artifactRepository';
+import { WorkflowRunner } from './features/assistant/workflow/workflowRunner';
+import { resolveStepInputArtifacts } from './features/assistant/workflow/dependencyResolver';
+import type {
+  CapabilityId,
+  WorkflowArtifact,
+  WorkflowCheckpoint,
+  WorkflowPlan,
+  WorkflowStep,
+} from './features/assistant/core/capabilityTypes';
+import { executePdfMerge } from './features/assistant/executors/pdfMergeExecutor';
+import {
+  DEFAULT_SPLIT_NAME_RULE,
+  baseNameOfFile,
+  executePdfSplit,
+  formatSplitRuleName,
+  safeOutputBaseName,
+} from './features/assistant/executors/pdfSplitExecutor';
+import { processOutlinePdf } from './features/pdf/pdfProcessingClient';
 
 interface FileItem {
   id: string;
@@ -70,6 +141,69 @@ type DownloadItem = {
   pageNumber?: number;
   totalPages?: number;
 };
+
+type HomeWorkflowSession = {
+  workflow: WorkflowPlan;
+  repository: InMemoryArtifactRepository;
+  checkpoint?: WorkflowCheckpoint;
+};
+
+type HomePlanRetryRequest = {
+  conversationId: string;
+  command: string;
+  files: File[];
+  messages: CompactConversationMessage[];
+};
+
+type ManualWorkflowArtifact = {
+  kind?: WorkflowArtifact['kind'];
+  name: string;
+  mimeType: string;
+  blob: Blob;
+};
+
+type HomeWorkflowCompletion = {
+  workflowId: string;
+  stepId: string;
+  completionSignal: string;
+  artifacts?: readonly ManualWorkflowArtifact[];
+};
+
+function resultFilesForNextTurn(
+  workflow: WorkflowPlan,
+  artifacts: readonly WorkflowArtifact[],
+): File[] {
+  const completedSteps = workflow.steps.filter(step => step.status === 'completed');
+  const completedDependencies = new Set(completedSteps.flatMap(step => step.dependsOn));
+  const terminalStepIds = new Set(
+    completedSteps.filter(step => !completedDependencies.has(step.id)).map(step => step.id),
+  );
+  const fileArtifacts = artifacts.filter(artifact => (
+    artifact.blob
+    && artifact.kind !== 'report'
+    && artifact.kind !== 'project'
+    && (!artifact.sourceStepId || terminalStepIds.has(artifact.sourceStepId))
+  ));
+  const candidates = fileArtifacts.length > 0
+    ? fileArtifacts
+    : artifacts.filter(artifact => artifact.blob && artifact.kind !== 'report' && artifact.kind !== 'project');
+
+  return candidates.map(artifact => new File([artifact.blob!], artifact.name, {
+    type: artifact.mimeType || artifact.blob!.type,
+    lastModified: artifact.createdAt,
+  }));
+}
+
+function commandReferencesPreviousResult(command: string) {
+  return /(방금|이전|위에서|결과물?|완성본|그\s*(파일|이미지|PDF|결과)|이\s*(파일|이미지|PDF|결과)|그대로|이어서|계속|then|previous|result)/i.test(command);
+}
+
+function uniqueFiles(files: readonly File[]) {
+  return [...new Map(files.map(file => [
+    `${file.name}\u0000${file.size}\u0000${file.lastModified}`,
+    file,
+  ] as const)).values()];
+}
 
 type FeatureCard = {
   tab: Exclude<AppTab, 'home'>;
@@ -129,11 +263,22 @@ const featureCards: FeatureCard[] = [
     icon: Search,
   },
   {
+    tab: 'preflight',
+    title: '인쇄물 제작 검수',
+    eyebrow: '출력 전 확인',
+    description: '한 PDF가 필수 문구, 정확한 값, 숫자, 금지 문구 기준을 충족하는지 검사합니다.',
+    formats: 'PDF, PDF 호환 AI',
+    purpose: '제작 기준 확인, 인쇄 사고 예방',
+    cta: '검수 기준 입력하기',
+    accent: 'from-emerald-600 to-teal-500',
+    icon: FileCheck2,
+  },
+  {
     tab: 'illustrator',
     title: '뷰어',
     eyebrow: '벡터 확인',
-    description: 'AI, EPS, SVG, PDF, PSD, PSB 파일을 빠르게 열어 확대 검수하고 원본을 내려받습니다.',
-    formats: 'AI, EPS, SVG, PDF, PSD, PSB',
+    description: 'AI, EPS, SVG, PDF, PSD 파일을 빠르게 열어 확대 검수하고 원본을 내려받습니다.',
+    formats: 'AI, EPS, SVG, PDF, PSD',
     purpose: '파일 미리보기, 확대 검수',
     cta: '파일 열어보기',
     accent: 'from-emerald-500 to-teal-400',
@@ -153,12 +298,11 @@ const featureCards: FeatureCard[] = [
 ];
 
 const homeRailItems: Array<{ tab?: AppTab; label: string; icon: React.ComponentType<{ className?: string }>; muted?: boolean; beta?: boolean }> = [
-  { label: 'New', icon: Plus, muted: true },
-  { tab: 'home', label: '홈', icon: Home },
   { tab: 'merge', label: '병합', icon: Files },
   { tab: 'split', label: '분리', icon: FileOutput },
   { tab: 'outline', label: '출력', icon: Printer },
   { tab: 'compare', label: '비교', icon: Search },
+  { tab: 'preflight', label: '사전검수', icon: FileCheck2 },
   { tab: 'illustrator', label: '뷰어', icon: FileImage },
   { tab: 'images', label: '이미지', icon: Images },
   { tab: 'gif', label: 'GIF', icon: Film, beta: true },
@@ -181,7 +325,7 @@ const workspaceGroups: Array<{
   {
     label: '문서 준비',
     items: [
-      { tab: 'merge', title: 'PDF 병합', desc: 'PDF, AI, 이미지 묶음', icon: Files, color: 'text-sky-500' },
+      { tab: 'merge', title: 'PDF 병합', desc: 'PDF, PDF 호환 AI, 이미지 묶음', icon: Files, color: 'text-sky-500' },
       { tab: 'split', title: 'PDF 분리', desc: '페이지별 PDF 저장', icon: FileOutput, color: 'text-blue-500' },
       { tab: 'outline', title: '인쇄용 변환', desc: '출력 전달 파일 생성', icon: Printer, color: 'text-amber-500' },
     ],
@@ -190,12 +334,13 @@ const workspaceGroups: Array<{
     label: '정밀 검수',
     items: [
       { tab: 'compare', title: 'PDF 비교', desc: '수정 전후 변경점 확인', icon: Search, color: 'text-rose-500' },
+      { tab: 'preflight', title: '제작 사전검수', desc: '필수정보·금지문구 기준 확인', icon: FileCheck2, color: 'text-emerald-600' },
     ],
   },
   {
     label: '파일 확인',
     items: [
-      { tab: 'illustrator', title: '뷰어', desc: 'AI, PDF, PSD/PSB 확대 검수', icon: FileImage, color: 'text-emerald-500' },
+      { tab: 'illustrator', title: '뷰어', desc: 'AI, PDF, PSD 확대 검수', icon: FileImage, color: 'text-emerald-500' },
     ],
   },
   {
@@ -209,6 +354,50 @@ const workspaceGroups: Array<{
     ],
   },
 ];
+
+const homeCommandSuggestions = [
+  '이미지들을 가로 860px로 맞춰줘',
+  'PDF를 순서대로 병합하고 이름을 정리해줘',
+  '상세페이지 이미지를 자연스럽게 잘라줘',
+] as const;
+
+function workspaceItemForCommand(command: string, files: File[]) {
+  const normalized = command.replace(/\s+/g, '').toLowerCase();
+  const findItem = (predicate: (item: WorkspaceItem) => boolean) => (
+    workspaceGroups.flatMap(group => group.items).find(predicate) || null
+  );
+
+  if (/gif|움직|애니메이션|영상/.test(normalized)) return findItem(item => item.tab === 'gif');
+  if (/사전검수|제작검수|필수(정보|문구)|금지문구|모델명.*검수|가격.*검수/.test(normalized)) return findItem(item => item.tab === 'preflight');
+  if (/비교|차이|변경점|검수/.test(normalized)) return findItem(item => item.tab === 'compare');
+  if (/분리|페이지별|나눠/.test(normalized) && /pdf/.test(normalized)) return findItem(item => item.tab === 'split');
+  if (/인쇄|출력|아웃라인/.test(normalized)) return findItem(item => item.tab === 'outline');
+  if (/html|링크|수집/.test(normalized)) return findItem(item => item.imageMode === 'html');
+  if (/이어|붙여|합쳐|세로/.test(normalized) && /이미지|사진|상세페이지/.test(normalized)) return findItem(item => item.imageMode === 'stitch');
+  if (/자르|분할|crop/.test(normalized) && /이미지|사진|상세페이지/.test(normalized)) return findItem(item => item.imageMode === 'split');
+  if (/크기|사이즈|리사이즈|px|폭|너비/.test(normalized)) return findItem(item => item.imageMode === 'resize');
+  if (/뷰어|열어|확대|psd|eps|ai/.test(normalized)) return findItem(item => item.tab === 'illustrator');
+  if (/병합|합치|묶어|하나의pdf/.test(normalized)) return findItem(item => item.tab === 'merge');
+
+  const firstFile = files[0]?.name.toLowerCase() || '';
+  if (/\.(png|jpe?g|webp|gif)$/.test(firstFile)) return findItem(item => item.imageMode === 'resize');
+  if (/\.(ai|eps|psd|svg)$/.test(firstFile)) return findItem(item => item.tab === 'illustrator');
+  return findItem(item => item.tab === 'merge');
+}
+
+function workspaceItemForWorkPlanTool(tool: CapabilityId) {
+  const target = workPlanTargetForTool(tool);
+  return workspaceGroups
+    .flatMap(group => group.items)
+    .find(item => item.tab === target.tab && item.imageMode === target.imageMode) || null;
+}
+
+function capabilityForWorkspaceItem(item: WorkspaceItem): CapabilityId | undefined {
+  return (Object.keys(WORK_PLAN_TOOL_TARGETS) as CapabilityId[]).find(capabilityId => {
+    const target = workPlanTargetForTool(capabilityId);
+    return target.tab === item.tab && target.imageMode === item.imageMode;
+  });
+}
 
 function formatSize(bytes: number) {
   if (bytes === 0) return '0 B';
@@ -232,161 +421,10 @@ function workspaceItemKey(item: WorkspaceItem) {
   return item.imageMode ? `${item.tab}-${item.imageMode}` : `${item.tab}-${item.title}`;
 }
 
-function workspacePreviewText(item: WorkspaceItem) {
-  if (item.tab === 'compare') {
-    return {
-      title: '수정 전후 변경점 확인',
-      desc: '두 PDF를 나란히 놓고 숫자, 문구, 도면 차이를 카드와 표시 영역으로 검수합니다.',
-      meta: '샘플 비교 결과',
-    };
-  }
-  if (item.tab === 'merge') {
-    return {
-      title: '인쇄 파일 한 번에 묶기',
-      desc: 'PDF, AI, 이미지 파일을 순서대로 정리해 하나의 전달용 PDF로 만듭니다.',
-      meta: '샘플 파일 목록',
-    };
-  }
-  if (item.tab === 'split') {
-    return {
-      title: '페이지별 PDF 자동 분리',
-      desc: '여러 페이지 PDF를 읽어 각 페이지를 독립 PDF로 만들고 ZIP 패키지로 정리합니다.',
-      meta: '페이지별 결과',
-    };
-  }
-  if (item.tab === 'outline') {
-    return {
-      title: '출력용 변환 파일 생성',
-      desc: '인쇄 전달에 필요한 변환 작업을 실행하고 결과 파일을 바로 내려받습니다.',
-      meta: '샘플 변환 결과',
-    };
-  }
-  if (item.tab === 'illustrator') {
-    return {
-      title: 'AI, PDF, PSD/PSB 확대 검수',
-      desc: '대지와 레이어를 크게 열어보고 원본 파일을 시각적으로 확인합니다.',
-      meta: 'AI · PS · PDF',
-    };
-  }
-  if (item.imageMode === 'resize') {
-    return {
-      title: '이미지 일괄 크기 변경',
-      desc: '여러 이미지를 지정 폭 기준으로 맞추고 PNG 결과를 생성합니다.',
-      meta: '샘플 결과',
-    };
-  }
-  if (item.imageMode === 'stitch') {
-    return {
-      title: '이미지 세로 이어붙이기',
-      desc: '상세페이지 이미지를 순서대로 쌓아 긴 이미지로 합칩니다.',
-      meta: '샘플 결과',
-    };
-  }
-  if (item.imageMode === 'split') {
-    return {
-      title: '긴 이미지 자르기',
-      desc: '긴 상세 이미지를 원하는 기준으로 나눠 업로드용 파일로 정리합니다.',
-      meta: '샘플 분할 결과',
-    };
-  }
-  return {
-    title: 'HTML 이미지 링크 수집',
-    desc: '상세페이지 HTML에서 이미지 링크를 추출해 제작 자료를 정리합니다.',
-    meta: '샘플 링크 목록',
-  };
-}
-
-function workspacePreviewImagePath(item: WorkspaceItem) {
-  if (item.tab === 'merge') return '/workspace-previews/merge.png';
-  if (item.tab === 'split') return '/workspace-previews/merge.png';
-  if (item.tab === 'outline') return '/workspace-previews/outline.png';
-  if (item.tab === 'compare') return '/workspace-previews/compare.png';
-  if (item.tab === 'illustrator') return '/workspace-previews/viewer.png';
-  if (item.imageMode === 'resize') return '/workspace-previews/image-resize.png';
-  if (item.imageMode === 'stitch') return '/workspace-previews/image-stitch.png';
-  if (item.imageMode === 'split') return '/workspace-previews/image-split.png';
-  return '/workspace-previews/image-html.png';
-}
-
-function WorkspacePreviewMeta({ item, meta }: { item: WorkspaceItem; meta: string }) {
-  if (item.tab !== 'illustrator') {
-    return <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold text-slate-500">{meta}</span>;
-  }
-
-  const fileTypes = [
-    { label: 'AI', className: 'bg-[#2b1600] text-[#ff9f1a]' },
-    { label: 'PS', className: 'bg-[#061a33] text-sky-300' },
-    { label: 'PDF', className: 'bg-rose-50 text-rose-600 ring-rose-100' },
-  ];
-
-  return (
-    <span className="flex items-center gap-1" aria-label={meta}>
-      {fileTypes.map(type => (
-        <span
-          key={type.label}
-          className={cn(
-            'flex h-[23px] w-[23px] items-center justify-center rounded-md text-[10px] font-black leading-none shadow-sm ring-1 ring-slate-200',
-            type.className
-          )}
-        >
-          {type.label}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function WorkspaceHoverPreview({ item }: { item: WorkspaceItem }) {
-  const Icon = item.icon;
-  const preview = workspacePreviewText(item);
-  const previewImage = workspacePreviewImagePath(item);
-
-  return (
-    <div className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-5 hidden w-[440px] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-slate-200 bg-white p-3 text-left shadow-[0_24px_70px_rgba(15,23,42,0.18)] ring-1 ring-slate-950/5 lg:block">
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3 py-2">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-950">
-              <Icon className={cn('h-4 w-4', item.color)} />
-            </span>
-            <span className="text-[11px] font-black text-slate-900">{item.title}</span>
-          </div>
-          <WorkspacePreviewMeta item={item} meta={preview.meta} />
-        </div>
-        <div className="relative aspect-[16/9] overflow-hidden bg-slate-100">
-          <img
-            src={previewImage}
-            alt={`${preview.title} 화면 미리보기`}
-            className="h-full w-full object-contain object-top"
-            draggable={false}
-          />
-          <div className="pointer-events-none absolute inset-0 ring-1 ring-inset ring-slate-950/5" />
-        </div>
-      </div>
-      <div className="mt-3 px-1">
-        <p className="text-sm font-black leading-5 text-slate-950">{preview.title}</p>
-        <p className="mt-1 text-xs font-semibold leading-5 text-slate-500">{preview.desc}</p>
-      </div>
-    </div>
-  );
-}
-
 const MERGE_EXTENSIONS = ['pdf', 'ai', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'];
-const IMAGE_MERGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'];
-const DEFAULT_SPLIT_NAME_RULE = '{name}_page_{page0}';
 
 function extensionOfName(name: string) {
   return name.split('.').pop()?.toLowerCase() || '';
-}
-
-function baseNameOfFile(name: string) {
-  const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(0, dot) : name;
-}
-
-function safeOutputBaseName(name: string, fallback: string) {
-  const trimmed = name.trim();
-  return (trimmed || fallback).replace(/[\\/:*?"<>|]/g, '_');
 }
 
 function splitEditablePdfName(item: DownloadItem) {
@@ -412,24 +450,6 @@ function uniqueFileName(fileName: string, used: Map<string, number>) {
   return candidate;
 }
 
-function padPageNumber(pageNumber: number, totalPages: number) {
-  return String(pageNumber).padStart(Math.max(2, String(totalPages).length), '0');
-}
-
-function formatSplitRuleName(rule: string, baseName: string, pageNumber: number, totalPages: number) {
-  const safeBaseName = safeOutputBaseName(baseName, '분리_문서');
-  const page = String(pageNumber);
-  const page0 = padPageNumber(pageNumber, totalPages);
-  const total = String(totalPages);
-  const rendered = (rule.trim() || DEFAULT_SPLIT_NAME_RULE)
-    .replace(/\{name\}/g, safeBaseName)
-    .replace(/\{page0\}/g, page0)
-    .replace(/\{page\}/g, page)
-    .replace(/\{total\}/g, total);
-
-  return safeOutputBaseName(rendered, `${safeBaseName}_page_${page0}`);
-}
-
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -441,55 +461,62 @@ function downloadBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-async function readImage(file: File) {
-  const url = URL.createObjectURL(file);
+function browserConversationStorage(): ConversationStorageAdapter | null {
   try {
-    const img = new Image();
-    img.decoding = 'async';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('이미지를 읽을 수 없습니다.'));
-      img.src = url;
-    });
-    return img;
-  } finally {
-    URL.revokeObjectURL(url);
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
   }
-}
-
-async function addImagePageToPdf(target: PDFDocument, file: File) {
-  const img = await readImage(file);
-  const width = img.naturalWidth || img.width || 1000;
-  const height = img.naturalHeight || img.height || 1000;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('이미지 변환 캔버스를 만들 수 없습니다.');
-
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
-  ctx.drawImage(img, 0, 0, width, height);
-
-  const pngBytes = await new Promise<Uint8Array>((resolve, reject) => {
-    canvas.toBlob(async blob => {
-      if (!blob) {
-        reject(new Error('이미지를 PDF 페이지로 변환하지 못했습니다.'));
-        return;
-      }
-      resolve(new Uint8Array(await blob.arrayBuffer()));
-    }, 'image/png');
-  });
-
-  const embedded = await target.embedPng(pngBytes);
-  const page = target.addPage([width, height]);
-  page.drawImage(embedded, { x: 0, y: 0, width, height });
 }
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [imageInitialMode, setImageInitialMode] = useState<ImageToolMode>('resize');
-  const [hoveredWorkspaceKey, setHoveredWorkspaceKey] = useState<string | null>(null);
+  const [imageInitialWork, setImageInitialWork] = useState<ImageWorkHandoff | null>(null);
+  const [gifInitialWork, setGifInitialWork] = useState<GifWorkHandoff | null>(null);
+  const [viewerInitialWork, setViewerInitialWork] = useState<ViewerWorkHandoff | null>(null);
+  const [preflightInitialWork, setPreflightInitialWork] = useState<PreflightWorkHandoff | null>(null);
+  const [homeCommand, setHomeCommand] = useState('');
+  const [homeFiles, setHomeFiles] = useState<File[]>([]);
+  const [homePlanLoading, setHomePlanLoading] = useState(false);
+  const [homeToolsExpanded, setHomeToolsExpanded] = useState(false);
+  const [homeSidebarCollapsed, setHomeSidebarCollapsed] = useState(false);
+  const [homeFileDragActive, setHomeFileDragActive] = useState(false);
+  const homeFileDragDepthRef = useRef(0);
+  const homeConversationStorageRef = useRef<ConversationStorageAdapter | null>(browserConversationStorage());
+  const initialHomeHistoryRef = useRef<StoredConversation[] | null>(null);
+  if (initialHomeHistoryRef.current === null) {
+    initialHomeHistoryRef.current = loadConversationHistory(homeConversationStorageRef.current);
+  }
+  const [homeConversationHistory, setHomeConversationHistory] = useState<StoredConversation[]>(
+    initialHomeHistoryRef.current,
+  );
+  const [homeConversation, dispatchHomeConversation] = useReducer(
+    conversationReducer,
+    undefined,
+    () => createConversationState(crypto.randomUUID()),
+  );
+  const homeConversationStatesRef = useRef(new Map<string, ConversationState>());
+  const homeWorkflowSessionsRef = useRef(new Map<string, HomeWorkflowSession>());
+  const homeWorkflowAbortRef = useRef<AbortController | null>(null);
+  const homeConversationFilesRef = useRef<File[]>([]);
+  const homeLatestResultFilesRef = useRef<File[]>([]);
+  const homePlanRetryRequestRef = useRef<HomePlanRetryRequest | null>(null);
+  const [homePlanRetryErrorId, setHomePlanRetryErrorId] = useState<string | null>(null);
+
+  useEffect(() => {
+    homeConversationStatesRef.current.set(homeConversation.conversationId, homeConversation);
+    setHomeConversationHistory(saveConversation(
+      homeConversationStorageRef.current,
+      homeConversation,
+    ));
+  }, [homeConversation]);
+
+  useEffect(() => () => {
+    homeWorkflowAbortRef.current?.abort();
+    for (const session of homeWorkflowSessionsRef.current.values()) session.repository.clear();
+    homeWorkflowSessionsRef.current.clear();
+  }, []);
 
   // ── Merge tab state ──
   const [mergeFiles, setMergeFiles] = useState<FileItem[]>([]);
@@ -607,28 +634,18 @@ export default function App() {
     setIsMerging(true);
     setMergeError(null);
     try {
-      const merged = await PDFDocument.create();
-      for (const item of mergeFiles) {
-        const ext = extensionOfName(item.name);
-        if (IMAGE_MERGE_EXTENSIONS.includes(ext)) {
-          await addImagePageToPdf(merged, item.file);
-          continue;
-        }
-        const bytes = await item.file.arrayBuffer();
-        const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-        const pages = await merged.copyPages(doc, doc.getPageIndices());
-        pages.forEach(p => merged.addPage(p));
-      }
-      const outBytes = await merged.save();
-      const name = `${mergeOutputName.trim() || '병합_문서'}.pdf`;
+      const { artifact } = await executePdfMerge({
+        files: mergeFiles.map(item => item.file),
+        outputName: mergeOutputName,
+      });
       if ('showSaveFilePicker' in window) {
         try {
           const handle = await (window as any).showSaveFilePicker({
-            suggestedName: name,
+            suggestedName: artifact.fileName,
             types: [{ description: 'PDF 문서', accept: { 'application/pdf': ['.pdf'] } }],
           });
           const writable = await handle.createWritable();
-          await writable.write(outBytes);
+          await writable.write(artifact.blob);
           await writable.close();
           setIsMerging(false);
           return;
@@ -636,13 +653,7 @@ export default function App() {
           if (err.name === 'AbortError') { setIsMerging(false); return; }
         }
       }
-      const blob = new Blob([outBytes], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = name;
-      document.body.appendChild(a); a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(artifact.blob, artifact.fileName);
     } catch (err: any) {
       setMergeError(err.message || '병합 중 오류가 발생했습니다.');
     } finally {
@@ -690,36 +701,29 @@ export default function App() {
     setSplitDownloads([]);
 
     try {
-      const sourceBytes = await splitFile.arrayBuffer();
-      const source = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
-      const pageCount = source.getPageCount();
-      if (pageCount < 1) throw new Error('PDF 페이지를 찾을 수 없습니다.');
-
-      const baseName = safeOutputBaseName(splitOutputName || baseNameOfFile(splitFile.name), '분리_문서');
-      const downloads: DownloadItem[] = [];
-
-      for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) {
-        const singlePageDoc = await PDFDocument.create();
-        const [page] = await singlePageDoc.copyPages(source, [pageIndex]);
-        singlePageDoc.addPage(page);
-        const outBytes = await singlePageDoc.save({ useObjectStreams: true });
-        const pageNumber = pageIndex + 1;
-        const editableName = formatSplitRuleName(splitNameRule, baseName, pageNumber, pageCount);
-        downloads.push({
-          id: crypto.randomUUID(),
+      const result = await executePdfSplit({
+        file: splitFile,
+        outputName: splitOutputName,
+        nameRule: splitNameRule,
+      });
+      const downloads: DownloadItem[] = result.artifacts.map((artifact, pageIndex) => {
+        const { pageNumber, totalPages } = artifact.metadata;
+        const editableName = baseNameOfFile(artifact.fileName);
+        return {
+          id: artifact.id,
           label: `${pageNumber}페이지`,
-          fileName: `${editableName}.pdf`,
-          blob: new Blob([outBytes], { type: 'application/pdf' }),
+          fileName: artifact.fileName,
+          blob: artifact.blob,
           note: `원본 PDF의 ${pageNumber}페이지를 단일 PDF로 저장합니다.`,
           emphasis: pageIndex === 0,
           editableName,
           pageNumber,
-          totalPages: pageCount,
-        });
-      }
+          totalPages,
+        };
+      });
 
       setSplitDownloads(downloads);
-      setSplitSuccess(`${pageCount}개 페이지를 각각의 PDF로 분리했습니다.`);
+      setSplitSuccess(`${result.pageCount}개 페이지를 각각의 PDF로 분리했습니다.`);
     } catch (err: any) {
       setSplitError(err.message || 'PDF 분리 중 오류가 발생했습니다.');
     } finally {
@@ -784,79 +788,44 @@ export default function App() {
         }
       } else {
         // Web Browser environment
-        const API_URL = window.location.hostname === 'localhost'
-          ? 'http://localhost:8080'
-          : (window.location.hostname.includes('vercel.app')
-              ? 'https://smart-pdf-ai-merger.onrender.com'
-              : window.location.origin);
+        const controller = new AbortController();
+        const result = await processOutlinePdf(outlineFile, controller.signal);
+        const outlinedBlob = result.blob;
+        const originalBlob = outlineFile;
+        const baseName = outlineName.trim() || result.originalName || '출력문서';
 
-        const formData = new FormData();
-        formData.append('file', outlineFile);
+        const originalExt = extensionOfName(outlineFile.name);
+        const downloads: DownloadItem[] = [
+          {
+            id: crypto.randomUUID(),
+            label: '원본 파일',
+            fileName: `(원본)${baseName}.${originalExt || 'pdf'}`,
+            blob: originalBlob,
+            note: '업로드한 원본 그대로 저장합니다.',
+          },
+          {
+            id: crypto.randomUUID(),
+            label: '인쇄용 PDF',
+            fileName: `(인쇄용)${baseName}.pdf`,
+            blob: outlinedBlob,
+            note: '페이지 박스를 유지하고 폰트를 아웃라인 처리한 인쇄용 PDF입니다.',
+            emphasis: true,
+          },
+          {
+            id: crypto.randomUUID(),
+            label: '인쇄용 AI 호환',
+            fileName: `(인쇄용)${baseName}.ai`,
+            blob: outlinedBlob,
+            note: 'Illustrator가 대지로 인식하기 쉽도록 만든 PDF 기반 AI 호환 파일입니다.',
+            emphasis: true,
+          },
+        ];
 
-        const response = await fetch(`${API_URL}/process-outline`, {
-          method: 'POST',
-          body: formData,
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({ error: '서버 연결에 실패했습니다.' }));
-          throw new Error(errData.error || '아웃라인 서버 처리 오류');
-        }
-
-        const result = await response.json();
-        if (result.success) {
-          const byteCharacters = atob(result.fileData);
-          const byteNumbers = new Array(byteCharacters.length);
-          for (let i = 0; i < byteCharacters.length; i++) {
-            byteNumbers[i] = byteCharacters.charCodeAt(i);
-          }
-          const byteArray = new Uint8Array(byteNumbers);
-          const outlinedBlob = new Blob([byteArray], { type: 'application/pdf' });
-          const originalBlob = outlineFile;
-          const baseName = outlineName.trim() || result.originalName || '출력문서';
-
-          const originalExt = extensionOfName(outlineFile.name);
-          const downloads: DownloadItem[] = [
-            {
-              id: crypto.randomUUID(),
-              label: '원본 파일',
-              fileName: `(원본)${baseName}.${originalExt || 'pdf'}`,
-              blob: originalBlob,
-              note: '업로드한 원본 그대로 저장합니다.',
-            },
-            ...(originalExt !== 'pdf' ? [{
-              id: crypto.randomUUID(),
-              label: '원본 PDF',
-              fileName: `(원본)${baseName}.pdf`,
-              blob: originalBlob,
-              note: 'Illustrator/PDF 호환 워크플로우용 원본 PDF 사본입니다.',
-            }] : []),
-            {
-              id: crypto.randomUUID(),
-              label: '인쇄용 PDF',
-              fileName: `(인쇄용)${baseName}.pdf`,
-              blob: outlinedBlob,
-              note: '페이지 박스를 유지하고 폰트를 아웃라인 처리한 인쇄용 PDF입니다.',
-              emphasis: true,
-            },
-            {
-              id: crypto.randomUUID(),
-              label: '인쇄용 AI 호환',
-              fileName: `(인쇄용)${baseName}.ai`,
-              blob: outlinedBlob,
-              note: 'Illustrator가 대지로 인식하기 쉽도록 만든 PDF 기반 AI 호환 파일입니다.',
-              emphasis: true,
-            },
-          ];
-
-          setOutlineDownloads(downloads);
-          setOutlineResultName(baseName);
-          setOutlineSuccess(`변환이 완료되었습니다. 인쇄용 AI는 Illustrator 대지 인식을 돕기 위한 PDF 기반 호환 파일입니다.`);
-          setOutlineFile(null);
-          setOutlineName('');
-        } else {
-          setOutlineError(result.error || '변환 중 오류가 발생했습니다.');
-        }
+        setOutlineDownloads(downloads);
+        setOutlineResultName(baseName);
+        setOutlineSuccess(`변환이 완료되었습니다. 인쇄용 AI는 Illustrator 대지 인식을 돕기 위한 PDF 기반 호환 파일입니다.`);
+        setOutlineFile(null);
+        setOutlineName('');
       }
     } catch (err: any) {
       setOutlineError(err.message || '처리 중 오류가 발생했습니다.');
@@ -903,6 +872,543 @@ export default function App() {
     setActiveTab(item.tab);
   };
 
+  const openHomeCapability = (capabilityId: CapabilityId) => {
+    const item = workspaceItemForWorkPlanTool(capabilityId);
+    if (item) openWorkspaceItem(item);
+  };
+
+  const openHomeHandoff = (workflowId: string, stepId: string) => {
+    const session = homeWorkflowSessionsRef.current.get(workflowId);
+    const step = session?.workflow.steps.find(candidate => candidate.id === stepId);
+    if (!session || !step || step.status !== 'waiting_manual' || !step.handoff) return;
+    const artifacts = step.handoff.target.artifactIds.flatMap(artifactId => {
+      const artifact = session.repository.get(artifactId);
+      return artifact ? [artifact] : [];
+    });
+
+    if (step.capabilityId === 'image.split' || step.capabilityId === 'html.collect') {
+      const handoff = createImageWorkflowHandoff(
+        workflowId,
+        step,
+        artifacts,
+        crypto.randomUUID(),
+      );
+      if (handoff) {
+        setImageInitialMode(handoff.mode);
+        setImageInitialWork(handoff);
+        setActiveTab('images');
+        return;
+      }
+    }
+
+    if (step.capabilityId === 'gif.create' || step.capabilityId === 'video.toGif') {
+      const handoff = createGifWorkflowHandoff(
+        workflowId,
+        step,
+        artifacts,
+        crypto.randomUUID(),
+      );
+      if (handoff) {
+        setGifInitialWork(handoff);
+        setActiveTab('gif');
+        return;
+      }
+    }
+
+    if (step.capabilityId === 'file.inspect') {
+      const handoff = createViewerWorkflowHandoff(
+        workflowId,
+        step,
+        artifacts,
+        crypto.randomUUID(),
+      );
+      if (handoff) {
+        setViewerInitialWork(handoff);
+        setActiveTab('illustrator');
+        return;
+      }
+    }
+
+    if (step.capabilityId === 'print.preflight.review') {
+      const handoff = createPreflightWorkflowHandoff(
+        workflowId,
+        step,
+        artifacts,
+        crypto.randomUUID(),
+      );
+      if (handoff) {
+        setPreflightInitialWork(handoff);
+        setActiveTab('preflight');
+        return;
+      }
+    }
+
+    // Tools without a completion callback remain honest manual-only handoffs.
+    openHomeCapability(step.capabilityId);
+  };
+
+  const openHomePreflightResult = (workflowId: string, stepId: string) => {
+    const session = homeWorkflowSessionsRef.current.get(workflowId);
+    const step = session?.workflow.steps.find(candidate => candidate.id === stepId);
+    if (!session || !step || step.capabilityId !== 'print.preflight.review' || step.status !== 'completed') return;
+    try {
+      const stepsById = new Map<string, WorkflowStep>(
+        session.workflow.steps.map(candidate => [candidate.id, candidate]),
+      );
+      const inputArtifacts = resolveStepInputArtifacts(step, stepsById, session.repository);
+      const outputArtifacts = step.outputArtifactIds.flatMap(artifactId => {
+        const artifact = session.repository.get(artifactId);
+        return artifact ? [artifact] : [];
+      });
+      const handoff = createPreflightResultHandoff(
+        workflowId,
+        step,
+        inputArtifacts,
+        outputArtifacts,
+        crypto.randomUUID(),
+      );
+      if (!handoff) return;
+      setPreflightInitialWork(handoff);
+      setActiveTab('preflight');
+    } catch {
+      // A missing runtime artifact means the persisted summary can remain visible,
+      // but there is no safe detail state to restore.
+    }
+  };
+
+  const handleHomeFileDragEnter = (event: React.DragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    homeFileDragDepthRef.current += 1;
+    setHomeFileDragActive(true);
+  };
+
+  const handleHomeFileDragOver = (event: React.DragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleHomeFileDragLeave = (event: React.DragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    homeFileDragDepthRef.current = Math.max(0, homeFileDragDepthRef.current - 1);
+    if (homeFileDragDepthRef.current === 0) setHomeFileDragActive(false);
+  };
+
+  const handleHomeFileDrop = (event: React.DragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    homeFileDragDepthRef.current = 0;
+    setHomeFileDragActive(false);
+    const droppedFiles = Array.from(event.dataTransfer.files);
+    if (droppedFiles.length === 0) return;
+    setHomeFiles(current => uniqueFiles([...current, ...droppedFiles]));
+  };
+
+  const resetHomeWorkspace = () => {
+    homeWorkflowAbortRef.current?.abort();
+    homeWorkflowAbortRef.current = null;
+    for (const [workflowId, session] of homeWorkflowSessionsRef.current) {
+      if (session.workflow.conversationId !== homeConversation.conversationId) continue;
+      session.repository.clear();
+      homeWorkflowSessionsRef.current.delete(workflowId);
+    }
+    homeConversationStatesRef.current.set(homeConversation.conversationId, homeConversation);
+    homeConversationFilesRef.current = [];
+    homeLatestResultFilesRef.current = [];
+    homePlanRetryRequestRef.current = null;
+    setHomePlanRetryErrorId(null);
+    setHomeCommand('');
+    setHomeFiles([]);
+    setHomePlanLoading(false);
+    setHomeToolsExpanded(false);
+    dispatchHomeConversation({ type: 'reset', conversationId: crypto.randomUUID() });
+    setActiveTab('home');
+  };
+
+  const selectHomeConversation = (conversationId: string) => {
+    if (conversationId === homeConversation.conversationId) return;
+    homeWorkflowAbortRef.current?.abort();
+    homeWorkflowAbortRef.current = null;
+    homeConversationStatesRef.current.set(homeConversation.conversationId, homeConversation);
+    const runtimeState = homeConversationStatesRef.current.get(conversationId);
+    const stored = homeConversationHistory.find(item => item.conversationId === conversationId);
+    if (!runtimeState && !stored) return;
+    homeConversationFilesRef.current = [];
+    homeLatestResultFilesRef.current = [];
+    homePlanRetryRequestRef.current = null;
+    setHomePlanRetryErrorId(null);
+    setHomeCommand('');
+    setHomeFiles([]);
+    setHomePlanLoading(false);
+    dispatchHomeConversation({
+      type: 'hydrate',
+      state: runtimeState ?? restoreConversation(stored!),
+    });
+    setActiveTab('home');
+  };
+
+  const submitHomePlanRequest = async (request: HomePlanRetryRequest, requestId: string) => {
+    try {
+      const turn = await requestAssistantTurn({
+        conversationId: request.conversationId,
+        messages: request.messages,
+        files: request.files,
+      });
+      if (turn.needsClarification) {
+        const question = turn.question || '작업에 필요한 정보를 조금 더 알려주세요.';
+        dispatchHomeConversation({
+          type: 'replace-planning',
+          requestId,
+          message: {
+            id: crypto.randomUUID(),
+            type: 'clarification',
+            text: turn.assistantMessage.includes(question)
+              ? turn.assistantMessage
+              : `${turn.assistantMessage}\n${question}`,
+            createdAt: Date.now(),
+          },
+        });
+        return;
+      }
+      if (!turn.plan) {
+        dispatchHomeConversation({
+          type: 'replace-planning',
+          requestId,
+          message: {
+            id: crypto.randomUUID(),
+            type: 'assistant',
+            text: turn.assistantMessage,
+            unsupportedRequests: turn.unsupportedRequests,
+            createdAt: Date.now(),
+          },
+        });
+        return;
+      }
+      const adapted = adaptWorkPlanToWorkflow(turn.plan, {
+        command: request.command,
+        files: request.files,
+        conversationId: request.conversationId,
+        unsupportedRequests: turn.unsupportedRequests,
+      });
+      const preflightIssue = getWorkflowPreflightIssue(adapted);
+      if (preflightIssue) {
+        dispatchHomeConversation({
+          type: 'replace-planning',
+          requestId,
+          message: {
+            id: crypto.randomUUID(),
+            type: 'clarification',
+            text: formatWorkflowPreflightIssue(preflightIssue),
+            createdAt: Date.now(),
+          },
+        });
+        return;
+      }
+      dispatchHomeConversation({
+        type: 'replace-planning',
+        requestId,
+        message: {
+          id: crypto.randomUUID(),
+          type: 'assistant',
+          text: turn.assistantMessage,
+          unsupportedRequests: [],
+          createdAt: Date.now(),
+        },
+      });
+      homeWorkflowSessionsRef.current.set(adapted.workflow.id, {
+        workflow: adapted.workflow,
+        repository: new InMemoryArtifactRepository(adapted.initialArtifacts),
+      });
+      if (homeWorkflowSessionsRef.current.size > 30) {
+        const oldest = [...homeWorkflowSessionsRef.current.entries()]
+          .sort(([, left], [, right]) => left.workflow.createdAt - right.workflow.createdAt)[0];
+        if (oldest && oldest[0] !== adapted.workflow.id) {
+          oldest[1].repository.clear();
+          homeWorkflowSessionsRef.current.delete(oldest[0]);
+        }
+      }
+      dispatchHomeConversation({
+        type: 'append',
+        message: {
+          id: crypto.randomUUID(),
+          type: 'workflow',
+          plan: adapted.workflow,
+          warnings: turn.plan.warnings,
+          artifacts: [],
+          runtimeAvailable: true,
+          createdAt: Date.now(),
+        },
+      });
+    } catch (error) {
+      const fallbackItem = workspaceItemForCommand(request.command, request.files);
+      const errorMessageId = crypto.randomUUID();
+      homePlanRetryRequestRef.current = request;
+      setHomePlanRetryErrorId(errorMessageId);
+      dispatchHomeConversation({
+        type: 'replace-planning',
+        requestId,
+        message: {
+          id: errorMessageId,
+          type: 'error',
+          text: error instanceof Error ? error.message : 'AI 작업 계획을 불러오지 못했습니다.',
+          suggestedCapabilityId: fallbackItem ? capabilityForWorkspaceItem(fallbackItem) : undefined,
+          createdAt: Date.now(),
+        },
+      });
+    } finally {
+      setHomePlanLoading(false);
+    }
+  };
+
+  const buildHomePlan = async () => {
+    if (!homeCommand.trim() && homeFiles.length === 0) return;
+    const command = homeCommand.trim() || '첨부한 파일로 가능한 작업 계획을 추천해줘';
+    const files = [...homeFiles];
+    if (files.length > 0) {
+      homeConversationFilesRef.current = uniqueFiles([
+        ...(commandReferencesPreviousResult(command) ? homeLatestResultFilesRef.current : []),
+        ...files,
+      ]).slice(-50);
+      homeLatestResultFilesRef.current = [];
+    } else if (homeLatestResultFilesRef.current.length > 0) {
+      homeConversationFilesRef.current = [...homeLatestResultFilesRef.current];
+    }
+    const conversationFiles = [...homeConversationFilesRef.current];
+    const recentMessages = homeConversation.messages.flatMap(message => {
+      if (message.type === 'user') return [{ role: 'user' as const, content: message.text }];
+      if (message.type === 'assistant' || message.type === 'clarification' || message.type === 'error') {
+        return [{ role: 'assistant' as const, content: message.text }];
+      }
+      return [];
+    });
+    const request: HomePlanRetryRequest = {
+      conversationId: homeConversation.conversationId,
+      command,
+      files: conversationFiles,
+      messages: [...recentMessages, { role: 'user', content: command }],
+    };
+    const requestId = crypto.randomUUID();
+    const createdAt = Date.now();
+    homePlanRetryRequestRef.current = null;
+    setHomePlanRetryErrorId(null);
+    setHomePlanLoading(true);
+    dispatchHomeConversation({
+      type: 'append',
+      message: {
+        id: crypto.randomUUID(),
+        type: 'user',
+        text: command,
+        attachments: conversationFiles.map(file => ({
+          id: crypto.randomUUID(),
+          name: file.name,
+          size: file.size,
+          mimeType: file.type,
+        })),
+        createdAt,
+      },
+    });
+    dispatchHomeConversation({
+      type: 'append',
+      message: { id: crypto.randomUUID(), type: 'planning', requestId, createdAt },
+    });
+    setHomeCommand('');
+    setHomeFiles([]);
+    await submitHomePlanRequest(request, requestId);
+  };
+
+  const retryHomePlan = async () => {
+    const request = homePlanRetryRequestRef.current;
+    const errorMessageId = homePlanRetryErrorId;
+    if (!request || !errorMessageId || homePlanLoading
+      || request.conversationId !== homeConversation.conversationId) return;
+    const requestId = crypto.randomUUID();
+    const createdAt = Date.now();
+    homePlanRetryRequestRef.current = null;
+    setHomePlanRetryErrorId(null);
+    setHomePlanLoading(true);
+    dispatchHomeConversation({
+      type: 'replace-message',
+      messageId: errorMessageId,
+      message: { id: errorMessageId, type: 'planning', requestId, createdAt },
+    });
+    await submitHomePlanRequest(request, requestId);
+  };
+
+  const runHomeWorkflow = async (workflowId: string) => {
+    const message = homeConversation.messages.find(candidate => (
+      candidate.type === 'workflow' && candidate.plan.id === workflowId
+    ));
+    if (!message || message.type !== 'workflow') return;
+    const session = homeWorkflowSessionsRef.current.get(workflowId);
+    if (!session) return;
+
+    homeWorkflowAbortRef.current?.abort();
+    const controller = new AbortController();
+    homeWorkflowAbortRef.current = controller;
+    const runner = new WorkflowRunner({
+      artifacts: session.repository,
+      environment: 'web',
+      onEvent: event => dispatchHomeConversation({ type: 'workflow-event', workflowId, event }),
+    });
+    const result = await runner.run(session.workflow, controller.signal);
+    session.workflow = result.workflow;
+    session.checkpoint = result.checkpoint;
+    const resultFiles = resultFilesForNextTurn(result.workflow, result.artifacts);
+    if (resultFiles.length > 0) {
+      homeLatestResultFilesRef.current = resultFiles;
+      homeConversationFilesRef.current = resultFiles;
+    }
+    dispatchHomeConversation({ type: 'workflow-result', workflowId, artifacts: result.artifacts });
+    if (homeWorkflowAbortRef.current === controller) homeWorkflowAbortRef.current = null;
+  };
+
+  const retryHomeWorkflow = async (workflowId: string) => {
+    const session = homeWorkflowSessionsRef.current.get(workflowId);
+    if (!session) return;
+    session.workflow = prepareWorkflowRetry(session.workflow);
+    dispatchHomeConversation({
+      type: 'replace-workflow',
+      workflowId,
+      plan: session.workflow,
+    });
+    await runHomeWorkflow(workflowId);
+  };
+
+  const resumeHomeWorkflowHandoff = async (completion: HomeWorkflowCompletion) => {
+    const session = homeWorkflowSessionsRef.current.get(completion.workflowId);
+    const checkpoint = session?.checkpoint;
+    const waitingStep = session?.workflow.steps.find(step => step.id === completion.stepId);
+    if (
+      !session
+      || !checkpoint
+      || checkpoint.waitingStepId !== completion.stepId
+      || waitingStep?.handoff?.completionSignal !== completion.completionSignal
+    ) return;
+
+    const manualArtifacts: WorkflowArtifact[] = (completion.artifacts ?? []).map(artifact => ({
+      id: crypto.randomUUID(),
+      kind: artifact.kind ?? 'file',
+      name: artifact.name,
+      mimeType: artifact.mimeType,
+      size: artifact.blob.size,
+      blob: artifact.blob,
+      metadata: { completionSignal: completion.completionSignal },
+      createdAt: Date.now(),
+    }));
+
+    setActiveTab('home');
+    homeWorkflowAbortRef.current?.abort();
+    const controller = new AbortController();
+    homeWorkflowAbortRef.current = controller;
+    const runner = new WorkflowRunner({
+      artifacts: session.repository,
+      environment: 'web',
+      onEvent: event => dispatchHomeConversation({
+        type: 'workflow-event',
+        workflowId: completion.workflowId,
+        event,
+      }),
+    });
+
+    try {
+      const result = await runner.resume({
+        workflow: session.workflow,
+        checkpoint,
+        manualArtifacts,
+      }, controller.signal);
+      session.workflow = result.workflow;
+      session.checkpoint = result.checkpoint;
+      const resultFiles = resultFilesForNextTurn(result.workflow, result.artifacts);
+      if (resultFiles.length > 0) {
+        homeLatestResultFilesRef.current = resultFiles;
+        homeConversationFilesRef.current = resultFiles;
+      }
+      dispatchHomeConversation({
+        type: 'workflow-result',
+        workflowId: completion.workflowId,
+        artifacts: result.artifacts,
+      });
+    } catch (error) {
+      dispatchHomeConversation({
+        type: 'workflow-event',
+        workflowId: completion.workflowId,
+        event: {
+          type: 'step.failed',
+          stepId: completion.stepId,
+          error: {
+            code: 'handoff.resume_failed',
+            message: error instanceof Error ? error.message : '수동 작업 결과에서 AI 작업을 재개하지 못했습니다.',
+            retryable: true,
+          },
+        },
+      });
+    } finally {
+      if (homeWorkflowAbortRef.current === controller) homeWorkflowAbortRef.current = null;
+    }
+  };
+
+  const completeImageWorkflowHandoff = async (completion: ImageWorkflowCompletion) => {
+    setImageInitialWork(null);
+    await resumeHomeWorkflowHandoff(completion);
+  };
+
+  const completeViewerWorkflowHandoff = async (completion: ViewerWorkflowCompletion) => {
+    setViewerInitialWork(null);
+    await resumeHomeWorkflowHandoff(completion);
+  };
+
+  const completeGifWorkflowHandoff = async (completion: GifWorkflowCompletion) => {
+    setGifInitialWork(null);
+    await resumeHomeWorkflowHandoff(completion);
+  };
+
+  const completePreflightWorkflowHandoff = async (completion: PreflightWorkflowCompletion) => {
+    setPreflightInitialWork(null);
+    await resumeHomeWorkflowHandoff(completion);
+  };
+
+  const cancelHomeWorkflow = () => {
+    homeWorkflowAbortRef.current?.abort();
+  };
+
+  const downloadHomeArtifact = (artifact: WorkflowArtifact) => {
+    if (artifact.blob) {
+      downloadBlob(artifact.blob, artifact.name);
+      return;
+    }
+    if (artifact.objectUrl) {
+      const link = document.createElement('a');
+      link.href = artifact.objectUrl;
+      link.download = artifact.name;
+      link.click();
+    }
+  };
+
+  const openHomeArtifact = (artifact: WorkflowArtifact) => {
+    if (!artifact.blob) return;
+    const file = new File([artifact.blob], artifact.name, {
+      type: artifact.mimeType || artifact.blob.type,
+      lastModified: artifact.createdAt,
+    });
+    const extension = artifact.name.split('.').pop()?.toLowerCase() || '';
+    if (['png', 'jpg', 'jpeg', 'webp'].includes(extension)) {
+      setImageInitialMode('resize');
+      setImageInitialWork({
+        requestId: crypto.randomUUID(),
+        mode: 'resize',
+        files: [file],
+        settings: {},
+      });
+      setActiveTab('images');
+      return;
+    }
+    setViewerInitialWork({ requestId: crypto.randomUUID(), file });
+    setActiveTab('illustrator');
+  };
+
   const downloadOutlineZip = async () => {
     if (outlineDownloads.length === 0) return;
     const zip = new JSZip();
@@ -944,21 +1450,71 @@ export default function App() {
   });
 
   return (
-    <AppShell activeTab={activeTab} layoutMode={layoutMode} onTabChange={setActiveTab}>
+    <AppShell
+      activeTab={activeTab}
+      layoutMode={layoutMode}
+      onTabChange={setActiveTab}
+      onHomeRequest={resetHomeWorkspace}
+    >
 
         {/* ── HOME DASHBOARD ── */}
-        <div style={{ display: activeTab === 'home' ? 'flex' : 'none' }} className="h-full w-full animate-fadeIn bg-app text-primary">
-          <aside className="flex h-full w-[72px] flex-shrink-0 flex-col items-center border-r border-border bg-panel px-2 py-4">
+        <div style={{ display: activeTab === 'home' ? 'flex' : 'none' }} className="h-full w-full bg-app text-primary">
+          <aside
+            className={cn(
+              'relative z-20 flex h-full flex-shrink-0 flex-col border-r border-border bg-panel py-4 transition-[width,padding] duration-300 ease-out',
+              homeSidebarCollapsed ? 'w-[72px] px-2' : 'w-[248px] px-3',
+            )}
+          >
+            <div className="mb-4 flex h-10 items-center">
+              <button
+                onClick={resetHomeWorkspace}
+                className={cn(
+                  'flex h-10 min-w-0 flex-1 items-center rounded-xl py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus',
+                  homeSidebarCollapsed ? 'justify-center px-0' : 'px-2 text-left',
+                )}
+                aria-label="GANI FLOW 홈"
+                title="GANI FLOW"
+              >
+                <GaniFlowLogo
+                  compact
+                  className={cn(homeSidebarCollapsed && 'justify-center [&>span]:hidden')}
+                  markClassName={cn(homeSidebarCollapsed && 'size-6')}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => setHomeSidebarCollapsed(collapsed => !collapsed)}
+                className={cn(
+                  'ml-1 flex flex-none items-center justify-center rounded-control text-muted transition-colors hover:bg-subtle hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus',
+                  homeSidebarCollapsed ? 'h-7 w-7' : 'h-9 w-9',
+                )}
+                aria-label={homeSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'}
+                title={homeSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'}
+              >
+                {homeSidebarCollapsed
+                  ? <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                  : <PanelLeftClose className="h-4 w-4" aria-hidden="true" />}
+              </button>
+            </div>
+
             <button
-              onClick={() => setActiveTab('home')}
-              className="mb-8 flex h-11 w-11 items-center justify-center rounded-panel border border-violet-100 bg-panel shadow-panel transition hover:-translate-y-0.5 hover:border-violet-200 hover:shadow-floating focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              aria-label="GANI FLOW 홈"
-              title="GANI FLOW"
+              type="button"
+              onClick={resetHomeWorkspace}
+              className={cn(
+                'mb-4 flex h-10 items-center justify-center rounded-xl bg-violet-600 text-sm font-bold text-white shadow-sm transition hover:bg-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2',
+                homeSidebarCollapsed ? 'mx-auto w-10 px-0' : 'w-full gap-2 px-3',
+              )}
+              aria-label="새 대화"
+              title="새 대화"
             >
-              <img src={GANI_FLOW_MARK_URL} alt="" aria-hidden="true" className="h-9 w-9" draggable={false} />
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              {!homeSidebarCollapsed && <span>새 대화</span>}
             </button>
 
-            <div className="flex flex-1 flex-col items-center gap-3">
+            <nav className="space-y-1" aria-label="직접 작업 메뉴">
+              {!homeSidebarCollapsed && (
+                <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">직접 작업</p>
+              )}
               {homeRailItems.map(item => {
                 const Icon = item.icon;
                 const active = item.tab === activeTab;
@@ -969,101 +1525,232 @@ export default function App() {
                     onClick={() => item.tab && setActiveTab(item.tab)}
                     aria-label={`${item.label}${item.beta ? ' 베타' : ''}`}
                     className={cn(
-                      'group flex w-full flex-col items-center gap-1 rounded-control px-1.5 py-2 text-[10px] font-bold transition-colors',
+                      'group flex h-9 w-full items-center rounded-lg text-xs font-bold transition-colors',
+                      homeSidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5',
                       active ? 'bg-selected text-primary' : 'text-muted hover:bg-subtle hover:text-primary',
                       item.muted && !active && 'text-disabled-text'
                     )}
                     title={item.label}
                   >
-                    <Icon className="h-4 w-4" />
-                    <span className="flex items-center gap-0.5 leading-none">
-                      <span>{item.label}</span>
-                      {item.beta && (
-                        <span className="rounded bg-gif-subtle px-1 py-0.5 text-[7px] font-extrabold tracking-wide text-gif">
-                          BETA
-                        </span>
-                      )}
-                    </span>
+                    <Icon className="h-4 w-4 flex-none" />
+                    {!homeSidebarCollapsed && (
+                      <span className="flex min-w-0 items-center gap-1 leading-none">
+                        <span>{item.label}</span>
+                        {item.beta && (
+                          <span className="rounded bg-gif-subtle px-1 py-0.5 text-[7px] font-extrabold tracking-wide text-gif">
+                            BETA
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </button>
                 );
               })}
+            </nav>
+
+            <div className="mt-5 min-h-0 flex-1 border-t border-slate-200/80 pt-4">
+              {homeSidebarCollapsed ? (
+                <button
+                  type="button"
+                  onClick={() => setHomeSidebarCollapsed(false)}
+                  className="mx-auto flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors hover:bg-subtle hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  aria-label="최근 대화 펼치기"
+                  title="최근 대화"
+                >
+                  <History className="h-4 w-4" aria-hidden="true" />
+                </button>
+              ) : (
+                <>
+                  <div className="mb-2 flex items-center gap-2 px-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
+                    <History className="h-3.5 w-3.5" aria-hidden="true" />
+                    최근 대화
+                  </div>
+                  <div className="max-h-full space-y-1 overflow-y-auto pr-1">
+                    {homeConversationHistory.length === 0 ? (
+                      <p className="px-2 py-2 text-xs font-medium text-slate-400">아직 저장된 대화가 없습니다.</p>
+                    ) : homeConversationHistory.map(item => (
+                      <button
+                        key={item.conversationId}
+                        type="button"
+                        onClick={() => selectHomeConversation(item.conversationId)}
+                        className={cn(
+                          'block w-full rounded-lg px-2.5 py-2 text-left transition-colors',
+                          item.conversationId === homeConversation.conversationId
+                            ? 'bg-violet-50 text-violet-800'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+                        )}
+                        title={item.title}
+                      >
+                        <span className="block truncate text-xs font-semibold">{item.title}</span>
+                        <span className="mt-0.5 block text-[10px] font-medium text-slate-400">
+                          {new Date(item.savedAt).toLocaleString('ko-KR', {
+                            month: 'numeric',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
 
-            <div className="flex flex-col items-center gap-2">
-              <button className="flex h-9 w-9 items-center justify-center rounded-control text-muted transition-colors hover:bg-subtle hover:text-primary" title="설정">
+            <div className={cn(
+              'mt-3 flex border-t border-slate-200/80 pt-3',
+              homeSidebarCollapsed ? 'justify-center' : 'items-center',
+            )}>
+              <button className="flex h-9 w-9 items-center justify-center rounded-control text-muted transition-colors hover:bg-subtle hover:text-primary" title="설정" aria-label="설정">
                 <Settings className="h-4 w-4" />
-              </button>
-              <button className="flex h-9 w-9 items-center justify-center rounded-control text-muted transition-colors hover:bg-subtle hover:text-primary" title="더보기">
-                <MoreHorizontal className="h-4 w-4" />
               </button>
             </div>
           </aside>
 
-          <section className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="absolute inset-0 bg-[radial-gradient(circle_at_1px_1px,rgba(15,23,42,0.025)_1px,transparent_0)] [background-size:22px_22px]" />
-            <div className="relative h-14 flex-shrink-0" aria-hidden="true" />
+          <section
+            className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
+            onDragEnter={handleHomeFileDragEnter}
+            onDragOver={handleHomeFileDragOver}
+            onDragLeave={handleHomeFileDragLeave}
+            onDrop={handleHomeFileDrop}
+          >
+            <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_1px_1px,rgba(15,23,42,0.025)_1px,transparent_0)] [background-size:22px_22px]" />
+            <AnimatePresence>
+              {homeFileDragActive && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.14 }}
+                  className="pointer-events-none absolute inset-3 z-40 grid place-items-center rounded-[24px] border-2 border-dashed border-violet-400 bg-violet-50/35"
+                  aria-hidden="true"
+                >
+                  <span className="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-white/95 px-4 py-2 text-xs font-bold text-violet-700 shadow-lg shadow-violet-200/40">
+                    <Paperclip className="h-4 w-4" aria-hidden="true" />
+                    파일을 놓으면 채팅에 첨부됩니다
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-            <div className="relative flex flex-1 flex-col items-center justify-center px-6 py-8">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+              className={cn(
+                'relative flex min-h-0 flex-1 flex-col transition-[padding] duration-300 ease-out',
+                homeConversation.messages.length === 0
+                  ? homeToolsExpanded ? 'pb-[126px]' : 'pb-[78px]'
+                  : 'pb-0',
+              )}
+            >
+              <AssistantConversation
+                conversation={homeConversation}
+                command={homeCommand}
+                files={homeFiles}
+                planning={homePlanLoading}
+                onCommandChange={setHomeCommand}
+                onFilesChange={setHomeFiles}
+                onSubmit={() => { void buildHomePlan(); }}
+                retryablePlanningErrorId={homePlanRetryErrorId}
+                onRetryPlanning={() => { void retryHomePlan(); }}
+                onStart={workflowId => { void runHomeWorkflow(workflowId); }}
+                onCancel={cancelHomeWorkflow}
+                onRetry={workflowId => { void retryHomeWorkflow(workflowId); }}
+                onOpenCapability={openHomeCapability}
+                onOpenHandoff={openHomeHandoff}
+                onOpenPreflightResult={openHomePreflightResult}
+                onDownload={downloadHomeArtifact}
+                onOpenArtifact={openHomeArtifact}
+              />
+
+            </motion.div>
+
+            {homeConversation.messages.length === 0 && (
               <motion.div
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="w-full max-w-[1220px] -translate-y-[6vh] lg:-translate-y-[9vh]"
+                initial={false}
+                animate={{ height: homeToolsExpanded ? 126 : 78 }}
+                transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+                className={cn(
+                  'absolute bottom-0 left-1/2 z-10 w-[calc(100%-2rem)] -translate-x-1/2 rounded-t-[22px] border border-b-0 border-slate-200/80 bg-white/95 shadow-[0_-10px_32px_rgba(15,23,42,0.07)] backdrop-blur-sm transition-[max-width] duration-300 ease-out',
+                  homeToolsExpanded ? 'max-w-[1180px]' : 'max-w-[820px]',
+                )}
+                aria-label="기능 바로가기"
               >
-                <div className="mx-auto max-w-[820px] origin-center translate-y-2 scale-[1.15] px-1 text-center">
-                  <h1 className="flex justify-center">
-                    <GaniFlowLogo showDescriptor />
-                  </h1>
-                  <p className="mt-4 text-sm font-medium text-slate-500">
-                    파일 정리, 변환, 검수, 이미지 작업을 한 흐름으로 시작합니다.
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setHomeToolsExpanded(expanded => !expanded)}
+                  aria-expanded={homeToolsExpanded}
+                  aria-controls="home-tool-dock"
+                  aria-label={homeToolsExpanded ? '메뉴 접기' : '전체 메뉴 펼치기'}
+                  title={homeToolsExpanded ? '메뉴 접기' : '전체 메뉴 펼치기'}
+                  className="absolute left-1/2 top-1.5 z-20 flex h-6 w-10 -translate-x-1/2 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-50 hover:text-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                >
+                  <Minus className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+                </button>
 
-                <div className="mx-auto mt-14 w-full max-w-full lg:w-fit">
-                  <div className="overflow-x-auto lg:overflow-visible">
-                    <div className="flex min-w-full w-max flex-nowrap justify-center px-7 py-6 md:px-8">
-                      {workspaceGroups.map(group => (
-                        <div key={group.label} className="relative flex-shrink-0 w-fit min-w-0 px-5 py-2 after:hidden after:absolute after:bottom-2 after:right-0 after:top-2 after:w-px after:bg-border-strong lg:py-1 lg:after:block first:lg:pl-0 last:lg:pr-0 last:after:hidden">
-                      <p className="mb-4 text-center text-xs font-normal text-muted">{group.label}</p>
-                      <div className="flex flex-nowrap justify-center gap-3">
-                        {uniqueWorkspaceItems(group.items).map(item => {
-                          const Icon = item.icon;
-                          const itemKey = workspaceItemKey(item);
-                          const previewVisible = hoveredWorkspaceKey === itemKey;
-                          return (
-                            <button
-                              key={itemKey}
-                              type="button"
-                              onClick={() => openWorkspaceItem(item)}
-                              aria-label={`${item.title}${item.beta ? ' 베타' : ''} 작업 열기`}
-                              onMouseEnter={() => setHoveredWorkspaceKey(itemKey)}
-                              onMouseLeave={() => setHoveredWorkspaceKey(current => current === itemKey ? null : current)}
-                              onFocus={() => setHoveredWorkspaceKey(itemKey)}
-                              onBlur={() => setHoveredWorkspaceKey(current => current === itemKey ? null : current)}
-                              className="group relative flex w-[98px] flex-col items-center gap-2 rounded-panel px-2 py-2.5 text-center transition hover:bg-subtle hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                            >
-                              {previewVisible && <WorkspaceHoverPreview item={item} />}
-                              <span className="flex h-10 w-10 items-center justify-center transition-transform group-hover:-translate-y-0.5 group-hover:scale-110">
-                                <Icon className={cn('h-5 w-5', item.color)} />
-                              </span>
-                              <span className="flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap text-xs font-bold text-slate-900">
-                                <span>{item.title}</span>
-                                {item.beta && (
-                                  <span className="rounded-md bg-gif-subtle px-1.5 py-0.5 text-[8px] font-extrabold tracking-wide text-gif">
-                                    BETA
-                                  </span>
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                        </div>
-                      ))}
+                <div
+                  id="home-tool-dock"
+                  className={cn(
+                    'h-full overflow-x-auto pt-6 transition-[padding] duration-300',
+                    homeToolsExpanded ? 'px-6 lg:px-8' : 'px-3',
+                  )}
+                >
+                  <div
+                    className={cn(
+                      'mx-auto flex h-full items-stretch justify-center',
+                      homeToolsExpanded ? 'w-full' : 'w-max min-w-full',
+                    )}
+                  >
+                  {workspaceGroups.map(group => (
+                    <div
+                      key={group.label}
+                      style={homeToolsExpanded
+                        ? { flexBasis: 0, flexGrow: uniqueWorkspaceItems(group.items).length }
+                        : undefined}
+                      className={cn(
+                        'relative flex items-center first:pl-0 last:pr-0',
+                        homeToolsExpanded
+                          ? 'min-w-0 px-2 after:absolute after:bottom-4 after:right-0 after:top-4 after:w-px after:bg-slate-200 last:after:hidden'
+                          : 'flex-shrink-0 px-1 sm:px-1.5',
+                      )}
+                      aria-label={group.label}
+                    >
+                      {uniqueWorkspaceItems(group.items).map(item => {
+                        const Icon = item.icon;
+                        const itemKey = workspaceItemKey(item);
+                        return (
+                          <button
+                            key={itemKey}
+                            type="button"
+                            onClick={() => openWorkspaceItem(item)}
+                            aria-label={`${item.title}${item.beta ? ' 베타' : ''} 작업 열기`}
+                            className={cn(
+                              'group relative flex h-full flex-col items-center justify-center rounded-xl text-center transition-[width,background-color] duration-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500',
+                              homeToolsExpanded ? 'min-w-0 flex-1 px-2' : 'w-[66px] flex-none px-1.5',
+                            )}
+                          >
+                            <Icon className={cn('h-5 w-5 transition-transform group-hover:-translate-y-0.5 group-hover:scale-110', item.color)} />
+                            <span className={cn(
+                              'flex items-center justify-center gap-1 overflow-hidden whitespace-nowrap text-xs font-bold text-slate-800 transition-[max-height,margin,opacity,transform] duration-300',
+                              homeToolsExpanded
+                                ? 'mt-2 max-h-5 translate-y-0 opacity-100'
+                                : 'mt-0 max-h-0 -translate-y-1 opacity-0',
+                            )}>
+                              {item.title}
+                              {item.beta && (
+                                <span className="rounded bg-gif-subtle px-1 py-0.5 text-[7px] font-extrabold tracking-wide text-gif">BETA</span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
+                  ))}
                   </div>
                 </div>
               </motion.div>
-            </div>
+            )}
           </section>
         </div>
 
@@ -1136,7 +1823,7 @@ export default function App() {
           {mergeFiles.length === 0 ? (
             <FileWorkflowGate
               title="PDF 병합"
-              description="PDF와 AI 파일을 순서대로 하나의 PDF로 합칩니다."
+              description="PDF와 PDF 호환 AI 파일을 순서대로 하나의 PDF로 합칩니다."
               featureIcon={<Files className="size-5" />}
               featureIconClassName="text-sky-500"
               uploadTitle="병합할 파일을 드래그하거나 클릭하여 선택"
@@ -1148,7 +1835,7 @@ export default function App() {
           ) : (
             <PageHeader
               title="PDF 병합"
-              description="PDF와 AI 파일을 순서대로 하나의 PDF로 합칩니다."
+              description="PDF와 PDF 호환 AI 파일을 순서대로 하나의 PDF로 합칩니다."
               icon={<Files className="size-5" />}
               iconClassName="text-sky-500"
               actions={(
@@ -1620,7 +2307,7 @@ export default function App() {
           {!outlineFile && !outlineSuccess ? (
             <FileWorkflowGate
               title="인쇄용 변환"
-              description="글씨를 아웃라인화하여 4종 파일로 자동 패키징합니다."
+              description="원본과 인쇄용 PDF·AI 호환 파일을 3종으로 패키징합니다."
               featureIcon={<Printer className="size-5" />}
               featureIconClassName="text-amber-500"
               uploadTitle="AI 또는 PDF 파일을 드래그하거나 클릭하여 선택"
@@ -1634,7 +2321,7 @@ export default function App() {
           ) : (
             <PageHeader
               title="인쇄용 변환"
-              description="글씨를 아웃라인화하여 4종 파일로 자동 패키징합니다."
+              description="원본과 인쇄용 PDF·AI 호환 파일을 3종으로 패키징합니다."
               icon={<Printer className="size-5" />}
               iconClassName="text-amber-500"
               actions={<NewWorkButton onConfirm={resetOutlineWork} />}
@@ -1764,7 +2451,7 @@ export default function App() {
                   loadingLabel="변환 중…"
                   startIcon={<Download className="size-4" />}
                 >
-                  4종 추출
+                  3종 추출
                 </Button>
               </PanelContent>
             </Panel>
@@ -1775,8 +2462,8 @@ export default function App() {
             <div className="rounded-control border border-border bg-subtle px-4 py-3 text-[12px] leading-5 text-secondary">
               <strong className="font-bold text-primary">생성되는 파일</strong>
               <div className="mt-1.5 space-y-0.5 font-mono">
-                <div>(원본)[이름].ai &nbsp;·&nbsp; (원본)[이름].pdf</div>
-                <div>(인쇄용)[이름].ai &nbsp;·&nbsp; (인쇄용)[이름].pdf</div>
+                <div>(원본)[이름].pdf 또는 (원본)[이름].ai</div>
+                <div>(인쇄용)[이름].pdf &nbsp;·&nbsp; (인쇄용)[이름].ai</div>
               </div>
             </div>
           )}
@@ -1785,24 +2472,44 @@ export default function App() {
         {/* ════ TAB 3: COMPARE ════ */}
         {/* TAB 4: ILLUSTRATOR VIEWER */}
         <div
+          style={{ display: activeTab === 'preflight' ? 'flex' : 'none' }}
+          className="w-full flex-1 min-h-0 min-w-0"
+        >
+          <PreflightTab
+            initialWork={preflightInitialWork}
+            onWorkflowComplete={completion => { void completePreflightWorkflowHandoff(completion); }}
+          />
+        </div>
+
+        <div
           style={{ display: activeTab === 'illustrator' ? 'flex' : 'none' }}
           className="w-full flex-1 min-h-0 min-w-0"
         >
-          <IllustratorViewerTab />
+          <IllustratorViewerTab
+            initialWork={viewerInitialWork}
+            onWorkflowComplete={completion => { void completeViewerWorkflowHandoff(completion); }}
+          />
         </div>
 
         <div
           style={{ display: activeTab === 'images' ? 'flex' : 'none' }}
           className="w-full flex-1 min-h-0 min-w-0"
         >
-          <ImageToolkitTab initialMode={imageInitialMode} />
+          <ImageToolkitTab
+            initialMode={imageInitialMode}
+            initialWork={imageInitialWork}
+            onWorkflowComplete={completion => { void completeImageWorkflowHandoff(completion); }}
+          />
         </div>
 
         <div
           style={{ display: activeTab === 'gif' ? 'flex' : 'none' }}
           className="w-full flex-1 min-h-0 min-w-0"
         >
-          <GifStudioTab />
+          <GifStudioTab
+            initialWork={gifInitialWork}
+            onWorkflowComplete={completion => { void completeGifWorkflowHandoff(completion); }}
+          />
         </div>
 
         <div 

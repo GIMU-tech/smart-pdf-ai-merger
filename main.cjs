@@ -1,9 +1,16 @@
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, net, protocol } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { Worker } = require('worker_threads');
 const { createGifExportHandler } = require('./lib/electronGifExport.cjs');
+const { createElectronVideoGifHandlers } = require('./lib/electronVideoGif.cjs');
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'gani-video',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+}]);
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -32,6 +39,14 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  protocol.handle('gani-video', request => {
+    try {
+      const filePath = videoGifHandlers.resolvePreviewUrl(request.url);
+      return net.fetch(pathToFileURL(filePath).href, { headers: request.headers });
+    } catch (_) {
+      return new Response('영상 미리보기를 찾을 수 없습니다.', { status: 404 });
+    }
+  });
   createWindow();
 
   app.on('activate', () => {
@@ -51,6 +66,17 @@ ipcMain.handle('gif-export', createGifExportHandler({
   showSaveDialog: options => dialog.showSaveDialog(options),
   workerPath: path.join(__dirname, 'workers', 'gif.worker.cjs'),
 }));
+
+const videoGifHandlers = createElectronVideoGifHandlers({
+  showOpenDialog: options => dialog.showOpenDialog(options),
+  showSaveDialog: options => dialog.showSaveDialog(options),
+  workerPath: path.join(__dirname, 'workers', 'video-gif.worker.cjs'),
+});
+ipcMain.handle('video-select', () => videoGifHandlers.select());
+ipcMain.handle('video-probe', videoGifHandlers.probe);
+ipcMain.handle('video-gif-export', videoGifHandlers.exportGif);
+ipcMain.handle('video-frame-png', videoGifHandlers.framePng);
+ipcMain.on('video-gif-cancel', (event, jobId) => videoGifHandlers.cancel(event, jobId));
 
 // IPC Handler: Select directory for saving output files
 ipcMain.handle('select-directory', async (event, options = {}) => {

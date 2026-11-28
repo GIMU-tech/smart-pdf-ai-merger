@@ -14,6 +14,10 @@ export interface PsdLayerLike {
   rawData?: unknown;
   placedLayer?: unknown;
   adjustment?: unknown;
+  blendMode?: string;
+  opacity?: number;
+  clipping?: boolean;
+  effects?: unknown;
   vectorFill?: unknown;
   vectorMask?: unknown;
   children?: PsdLayerLike[];
@@ -42,7 +46,7 @@ export function clampPsdBounds(
   return { x, y, width: clampedRight - x, height: clampedBottom - y };
 }
 
-function layerType(layer: PsdLayerLike): PsdLayerType {
+export function getPsdLayerType(layer: PsdLayerLike): PsdLayerType {
   if (Array.isArray(layer.children)) return 'group';
   if (typeof layer.text?.text === 'string') return 'text';
   if (layer.placedLayer) return 'smart-object';
@@ -76,7 +80,7 @@ export function buildPsdLayerTree(
   if (!layers?.length) return [];
   return layers.map((layer, index) => {
     const nodePath = `${path}-${index}`;
-    const type = layerType(layer);
+    const type = getPsdLayerType(layer);
     const bounds = clampPsdBounds(layer, canvasWidth, canvasHeight);
     const visible = parentVisible && !layer.hidden;
     const hasText = typeof layer.text?.text === 'string' && layer.text.text.trim().length > 0;

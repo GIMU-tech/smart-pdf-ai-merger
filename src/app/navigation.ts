@@ -1,9 +1,9 @@
 import {
   FileImage,
   FileOutput,
+  FileCheck2,
   Files,
   Film,
-  Home,
   Images,
   Printer,
   Search,
@@ -16,6 +16,7 @@ export type AppTab =
   | 'split'
   | 'outline'
   | 'compare'
+  | 'preflight'
   | 'illustrator'
   | 'images'
   | 'gif';
@@ -28,11 +29,11 @@ export type AppNavigationItem = {
 };
 
 export const APP_NAVIGATION_ITEMS: readonly AppNavigationItem[] = [
-  { tab: 'home', label: '홈', icon: Home },
   { tab: 'merge', label: '병합', icon: Files },
   { tab: 'split', label: '분리', icon: FileOutput },
   { tab: 'outline', label: '출력', icon: Printer },
   { tab: 'compare', label: '비교', icon: Search },
+  { tab: 'preflight', label: '사전검수', icon: FileCheck2 },
   { tab: 'illustrator', label: '뷰어', icon: FileImage },
   { tab: 'images', label: '이미지', icon: Images },
   { tab: 'gif', label: 'GIF 생성', icon: Film, beta: true },

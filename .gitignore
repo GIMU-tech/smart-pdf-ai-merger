@@ -10,3 +10,7 @@ release/
 bin/gs/
 bin/mutool.exe
 temp_uploads/
+codex_bridge/preflight/requests/
+codex_bridge/preflight/jobs/
+codex_bridge/preflight/responses/
+codex_bridge/preflight/logs/

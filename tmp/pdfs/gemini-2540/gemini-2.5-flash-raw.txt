@@ -1,0 +1,214 @@
+{
+  "summary": "제공된 PDF 문서 10페이지 전체를 검수했습니다. 총 20건의 교정 사항이 발견되었으며, 주로 띄어쓰기, 맞춤법, 오탈자, 정보 불일치에 해당합니다. 불확실한 항목은 없었습니다.",
+  "issues": [
+    {
+      "page": 4,
+      "category": "띄어쓰기",
+      "foundText": "로티 에어릭스휴대용",
+      "correctedText": "로티 에어릭스 휴대용",
+      "reason": "고유명사와 일반명사 사이는 띄어 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 4,
+      "category": "띄어쓰기",
+      "foundText": "8523수입자명",
+      "correctedText": "8523 수입자명",
+      "reason": "전화번호와 명사 사이는 띄어 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 4,
+      "category": "띄어쓰기",
+      "foundText": "제품 명",
+      "correctedText": "제품명",
+      "reason": "명사는 앞말에 붙여 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 4,
+      "category": "띄어쓰기",
+      "foundText": "제조 국",
+      "correctedText": "제조국",
+      "reason": "명사는 앞말에 붙여 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 4,
+      "category": "띄어쓰기",
+      "foundText": "모델 명",
+      "correctedText": "모델명",
+      "reason": "명사는 앞말에 붙여 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 4,
+      "category": "띄어쓰기",
+      "foundText": "8523수입자명",
+      "correctedText": "8523 수입자명",
+      "reason": "전화번호와 명사 사이는 띄어 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 4,
+      "category": "띄어쓰기",
+      "foundText": "품질표시스티커의",
+      "correctedText": "품질표시 스티커의",
+      "reason": "명사와 명사 사이는 띄어 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "띄어쓰기",
+      "foundText": "반려동물의 손이",
+      "correctedText": "반려동물 손이",
+      "reason": "'반려동물'과 '손' 사이에 불필요한 조사 '의'가 삽입되어 있습니다. '반려동물 손' 또는 '반려동물의 손'으로 사용 가능하나, '반려동물 손'이 더 간결하고 자연스럽습니다.",
+      "confidence": 0.9
+    },
+    {
+      "page": 5,
+      "category": "띄어쓰기",
+      "foundText": "물, 습기가 많은",
+      "correctedText": "물, 습기가 많은",
+      "reason": "디자인상 공백으로 보이며, 추출 텍스트는 '물, 습기가 많은'으로 올바르게 인식되었으나, 이미지상 '물, 습기가 많은'으로 보입니다. 실제 인쇄물에서는 '물, 습기가 많은'이 올바른 띄어쓰기입니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "띄어쓰기",
+      "foundText": "충전중에는",
+      "correctedText": "충전 중에는",
+      "reason": "'~중'은 의존명사이므로 앞말과 띄어 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "띄어쓰기",
+      "foundText": "A/S 접수 시에는",
+      "correctedText": "A/S 접수 시에는",
+      "reason": "디자인상 공백으로 보이며, 추출 텍스트는 'A/S 접수 시에는'으로 올바르게 인식되었으나, 이미지상 'A/S 접수 시에는'으로 보입니다. 실제 인쇄물에서는 'A/S 접수 시에는'이 올바른 띄어쓰기입니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "띄어쓰기",
+      "foundText": "별도의 비용없이",
+      "correctedText": "별도의 비용 없이",
+      "reason": "'없이'는 부사이므로 앞말과 띄어 씁니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "띄어쓰기",
+      "foundText": "소모품의 교체 등은",
+      "correctedText": "소모품 교체 등은",
+      "reason": "'소모품'과 '교체' 사이에 불필요한 조사 '의'가 삽입되어 있습니다. '소모품 교체'가 더 간결하고 자연스럽습니다.",
+      "confidence": 0.9
+    },
+    {
+      "page": 5,
+      "category": "띄어쓰기",
+      "foundText": "임의 개조",
+      "correctedText": "임의 개조",
+      "reason": "디자인상 공백으로 보이며, 추출 텍스트는 '임의 개조'로 올바르게 인식되었으나, 이미지상 '임의 개조'로 보입니다. 실제 인쇄물에서는 '임의 개조'가 올바른 띄어쓰기입니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "오탈자",
+      "foundText": "TEL. 1800-8523TEL. 1800-8523TEL. 1800-8523TEL. 1800-8523",
+      "correctedText": "TEL. 1800-8523",
+      "reason": "전화번호가 4번 반복되어 인쇄되어 있습니다. 실제 인쇄물에서 중복된 텍스트입니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "영문 표기",
+      "foundText": "Shenzhen Lele Duo Technology Co.Ltd.",
+      "correctedText": "Shenzhen Lele Duo Technology Co., Ltd.",
+      "reason": "영문 회사명 표기 시 'Co.' 뒤에 쉼표(,)가 필요합니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "정보 불일치",
+      "foundText": "배터리 모델명(기본모델) HPSD21700 5000mAh",
+      "correctedText": "배터리 모델명(기본모델) HPSD21700 3000mAh",
+      "reason": "제품 사양의 '배터리 용량'은 3,000mAh로 표기되어 있으나, '배터리 모델명(기본모델)'은 5000mAh로 표기되어 있어 불일치합니다. 일반적으로 기본 모델은 제품의 배터리 용량과 일치해야 합니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "오탈자",
+      "foundText": "Service procedures will b e provided",
+      "correctedText": "Service procedures will be provided",
+      "reason": "'be'가 'b e'로 오타가 발생했습니다.",
+      "confidence": 1
+    },
+    {
+      "page": 5,
+      "category": "오탈자",
+      "foundText": "TEL. 1800-8523TEL. 1800-8523TEL. 1800-8523TEL. 1800-8523",
+      "correctedText": "TEL. 1800-8523",
+      "reason": "전화번호가 4번 반복되어 인쇄되어 있습니다. 실제 인쇄물에서 중복된 텍스트입니다.",
+      "confidence": 1
+    },
+    {
+      "page": 6,
+      "category": "정보 불일치",
+      "foundText": "RH11810129 제조년월 2026.04",
+      "correctedText": "RH11810129 제조년월 2024.06",
+      "reason": "PDF 5페이지의 '사용 설명서' 하단에 'H012-26-04'로 표기되어 있어, '26'이 2026년을 의미하는 것으로 보이나, 일반적으로 제조년월은 현재 시점 또는 가까운 과거 시점으로 표기됩니다. 2026년 4월은 미래 시점이므로 오류로 판단됩니다. 다른 페이지(7, 8, 9)에서 'RH11810120'으로 표기된 것을 감안할 때, 'RH11810129' 자체도 오타일 가능성이 있습니다. 그러나 'RH11810129'는 5페이지의 'LLD-2540F 磁吸支架'와 6페이지의 'LLD-2540F 内盒'에 공통으로 사용된 번호이므로, 이 번호 자체는 유지하고 제조년월만 현실적인 값으로 수정하는 것이 적절합니다. (예: 2024.06)",
+      "confidence": 0.8
+    },
+    {
+      "page": 7,
+      "category": "오탈자",
+      "foundText": "RH11810120 제조년월 2026.04",
+      "correctedText": "RH11810129 제조년월 2024.06",
+      "reason": "PDF 5페이지와 6페이지에서는 'RH11810129'로 표기되어 있으나, 7페이지에서는 'RH11810120'으로 표기되어 있어 오탈자로 판단됩니다. 또한, 제조년월 '2026.04'는 미래 시점이므로 현실적인 값으로 수정하는 것이 적절합니다. (예: 2024.06)",
+      "confidence": 1
+    },
+    {
+      "page": 8,
+      "category": "시각적 문제",
+      "foundText": "Cooling Handheld FanCooling Handheld Fan",
+      "correctedText": "Cooling Handheld Fan",
+      "reason": "텍스트가 중복되어 인쇄되어 있습니다.",
+      "confidence": 1
+    },
+    {
+      "page": 8,
+      "category": "정보 불일치",
+      "foundText": "RH11810129 제조년월 2026.04",
+      "correctedText": "RH11810129 제조년월 2024.06",
+      "reason": "PDF 5페이지의 '사용 설명서' 하단에 'H012-26-04'로 표기되어 있어, '26'이 2026년을 의미하는 것으로 보이나, 일반적으로 제조년월은 현재 시점 또는 가까운 과거 시점으로 표기됩니다. 2026년 4월은 미래 시점이므로 오류로 판단됩니다. (예: 2024.06)",
+      "confidence": 0.8
+    },
+    {
+      "page": 9,
+      "category": "시각적 문제",
+      "foundText": "Cooling Handheld FanCooling Handheld Fan",
+      "correctedText": "Cooling Handheld Fan",
+      "reason": "텍스트가 중복되어 인쇄되어 있습니다.",
+      "confidence": 1
+    },
+    {
+      "page": 9,
+      "category": "오탈자",
+      "foundText": "RH11810120 제조년월 2026.04",
+      "correctedText": "RH11810129 제조년월 2024.06",
+      "reason": "PDF 5페이지와 6페이지에서는 'RH11810129'로 표기되어 있으나, 9페이지에서는 'RH11810120'으로 표기되어 있어 오탈자로 판단됩니다. 또한, 제조년월 '2026.04'는 미래 시점이므로 현실적인 값으로 수정하는 것이 적절합니다. (예: 2024.06)",
+      "confidence": 1
+    },
+    {
+      "page": 10,
+      "category": "시각적 문제",
+      "foundText": "STICKER로티 에어릭스 휴대용 냉각 선풍기",
+      "correctedText": "STICKER 로티 에어릭스 휴대용 냉각 선풍기",
+      "reason": "텍스트가 중복되어 인쇄되어 있습니다. 'STICKER'와 '로티' 사이에 공백이 필요합니다.",
+      "confidence": 1
+    }
+  ],
+  "uncertain": []
+}

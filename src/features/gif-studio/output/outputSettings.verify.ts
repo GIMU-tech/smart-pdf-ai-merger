@@ -1,0 +1,20 @@
+import { strict as assert } from 'node:assert';
+import { applyGifQualityPreset, customizeGifOutput, DEFAULT_GIF_OUTPUT_SETTINGS, estimateGifOutput, estimateVideoGifOutput, gifFrameTimeMs, lastGifFrameTimeMs, toDesignGifEncoderSettings } from './outputSettings';
+
+const high = applyGifQualityPreset(DEFAULT_GIF_OUTPUT_SETTINGS, 'high');
+assert.equal(high.colors, 256);
+assert.equal(high.effort, 9);
+assert.equal(customizeGifOutput(high, { colors: 96 }).qualityPreset, 'custom');
+assert.deepEqual(toDesignGifEncoderSettings({ ...high, width: 640, fps: 18, loopCount: 2, colors: 96, dither: 'floyd_steinberg', effort: 8 }), { width: 640, fps: 18, loopCount: 2, colors: 96, dither: 0.9, effort: 8 });
+const estimate = estimateGifOutput({ sourceWidth: 1920, sourceHeight: 1080, durationMs: 3000, settings: { ...high, width: 800, fps: 20 }, maxWidth: 860, maxFrames: 60, maxDurationMs: 30_000 });
+assert.deepEqual([estimate.width, estimate.height, estimate.frameCount], [800, 450, 60]);
+assert.ok(estimate.minBytes < estimate.maxBytes);
+assert.equal(estimate.violations.length, 0);
+assert.ok(estimateGifOutput({ sourceWidth: 100, sourceHeight: 100, durationMs: 4000, settings: { ...high, fps: 60 }, maxWidth: 860, maxFrames: 60, maxDurationMs: 30_000 }).violations.length > 0);
+assert.equal(estimateVideoGifOutput({ sourceWidth: 100, sourceHeight: 100, segmentMs: 1000, speed: 1, pingPong: true, holdFirstMs: 100, holdLastMs: 100, settings: { ...high, fps: 10 }, maxWidth: 1600, maxFrames: 180, maxDurationMs: 30_000 }).frameCount, 22);
+assert.equal(gifFrameTimeMs(1000, 12, 0), 0);
+assert.equal(lastGifFrameTimeMs(1000, 12), 1000 * 11 / 12);
+assert.equal(lastGifFrameTimeMs(1250, 19), gifFrameTimeMs(1250, 19, 18));
+assert.ok(estimateGifOutput({ sourceWidth: 100, sourceHeight: 100, durationMs: 1000, settings: { ...high, loopCount: 1.5 }, maxWidth: 860, maxFrames: 60, maxDurationMs: 30_000 }).violations.some(message => message.includes('반복 횟수')));
+assert.ok(estimateGifOutput({ sourceWidth: 100, sourceHeight: 100, durationMs: 1000, settings: { ...high, loopCount: 1001 }, maxWidth: 860, maxFrames: 60, maxDurationMs: 30_000 }).violations.some(message => message.includes('반복 횟수')));
+console.log('outputSettings.verify: ok');

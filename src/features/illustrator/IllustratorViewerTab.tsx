@@ -17,9 +17,15 @@ import {
   Type,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import {
+  CANVAS_MAX_ZOOM,
+  CANVAS_MIN_ZOOM,
+  useCanvasPanZoom,
+} from '../../ui/hooks/useCanvasPanZoom';
 import { WorkspaceToolbar } from '../../ui/shell/WorkspaceToolbar';
 import { FileWorkflowGate } from '../../ui/workflow/FileWorkflowGate';
 import { NewWorkButton } from '../../ui/workflow/NewWorkButton';
+import type { ViewerWorkflowCompletion, ViewerWorkHandoff } from '../home/gifWorkHandoff';
 
 type PreviewMode = 'pdf' | 'svg' | 'image' | 'psd';
 type RenderMode = 'native' | 'image';
@@ -52,8 +58,8 @@ type ViewerState = {
   psd?: PsdInfo;
 };
 
-const SUPPORTED_EXTENSIONS = ['ai', 'eps', 'svg', 'pdf', 'psd', 'psb'];
-const PSD_LIKE_EXTENSIONS = new Set(['psd', 'psb']);
+const BROWSER_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif']);
+const SUPPORTED_EXTENSIONS = ['ai', 'eps', 'svg', 'pdf', 'psd', ...BROWSER_IMAGE_EXTENSIONS];
 
 function formatSize(bytes: number) {
   if (bytes === 0) return '0 B';
@@ -180,11 +186,27 @@ async function renderPdfPageToImage(url: string, pageNumber: number) {
   }
 }
 
-export function IllustratorViewerTab() {
+export function IllustratorViewerTab({
+  initialWork = null,
+  onWorkflowComplete,
+}: {
+  initialWork?: ViewerWorkHandoff | null;
+  onWorkflowComplete?: (completion: ViewerWorkflowCompletion) => void;
+}) {
   const previousUrlRef = useRef<string | null>(null);
+  const acceptedHandoffRequestRef = useRef<string | null>(null);
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [page, setPage] = useState(1);
   const [zoom, setZoom] = useState(100);
+  const {
+    rootRef: viewerRootRef,
+    dragging,
+    modifierActive,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+    viewportProps,
+  } = useCanvasPanZoom({ zoom, setZoom });
   const [renderMode, setRenderMode] = useState<RenderMode>('native');
   const [pdfImageUrl, setPdfImageUrl] = useState('');
   const [renderingImage, setRenderingImage] = useState(false);
@@ -250,7 +272,7 @@ export function IllustratorViewerTab() {
       const psd = readPsd(buffer, { skipThumbnail: true });
       const compositeCanvas = makePsdPreviewCanvas(psd);
       if (!compositeCanvas) {
-        throw new Error('이 PSD/PSB에는 표시 가능한 합성 미리보기 이미지가 없습니다.');
+        throw new Error('이 PSD에는 표시 가능한 합성 미리보기 이미지가 없습니다.');
       }
 
       const layers = flattenPsdLayers(psd.children);
@@ -272,7 +294,7 @@ export function IllustratorViewerTab() {
       });
       setActiveLayerId(null);
     } catch (err: any) {
-      setError(err.message || 'PSD/PSB 파일을 읽지 못했습니다.');
+      setError(err.message || 'PSD 파일을 읽지 못했습니다.');
     } finally {
       setLoading(false);
     }
@@ -281,7 +303,7 @@ export function IllustratorViewerTab() {
   const openDirect = async (file: File) => {
     const ext = extensionOf(file);
     if (!SUPPORTED_EXTENSIONS.includes(ext)) {
-      setError('AI, EPS, SVG, PDF, PSD, PSB 파일만 열 수 있습니다.');
+      setError('AI, EPS, SVG, PDF, PSD 또는 PNG/JPG/WebP/GIF/AVIF 파일만 열 수 있습니다.');
       return;
     }
 
@@ -293,7 +315,7 @@ export function IllustratorViewerTab() {
     setPsdQuery('');
     setActiveLayerId(null);
 
-    if (PSD_LIKE_EXTENSIONS.has(ext)) {
+    if (ext === 'psd') {
       await openPsd(file);
       return;
     }
@@ -305,6 +327,13 @@ export function IllustratorViewerTab() {
 
     if (ext === 'ai' && !(await hasPdfHeader(file))) {
       await convertPreview(file);
+      return;
+    }
+
+    if (BROWSER_IMAGE_EXTENSIONS.has(ext)) {
+      const typed = await makeTypedBlobUrl(file, file.type || `image/${ext === 'jpg' ? 'jpeg' : ext}`);
+      resetUrl(typed.url);
+      setViewer({ file, sourceUrl: typed.url, mode: 'image', pageCount: 1, converted: false });
       return;
     }
 
@@ -362,6 +391,12 @@ export function IllustratorViewerTab() {
     }
   };
 
+  useEffect(() => {
+    if (!initialWork || acceptedHandoffRequestRef.current === initialWork.requestId) return;
+    acceptedHandoffRequestRef.current = initialWork.requestId;
+    void openDirect(initialWork.file);
+  }, [initialWork]);
+
   const resetViewerWork = () => {
     if (previousUrlRef.current) URL.revokeObjectURL(previousUrlRef.current);
     previousUrlRef.current = null;
@@ -413,7 +448,7 @@ export function IllustratorViewerTab() {
               ? '원본 PDF'
               : '원본 이미지'
       }`
-    : 'AI, EPS, SVG, PDF, PSD, PSB 파일을 열어 확대 검수';
+    : 'AI, EPS, SVG, PDF, PSD 및 웹 이미지를 열어 확대 검수';
 
   if (!viewer) {
     return (
@@ -421,13 +456,13 @@ export function IllustratorViewerTab() {
         <div className="mx-auto w-full max-w-[920px] px-6 py-8 md:px-8">
           <FileWorkflowGate
             title="뷰어"
-            description="AI, EPS, SVG, PDF, PSD, PSB 파일을 열어 확대 검수합니다."
+            description="AI, EPS, SVG, PDF, PSD 및 웹 이미지를 열어 확대 검수합니다."
             featureIcon={<FileImage className="size-5" />}
             featureIconClassName="text-emerald-500"
             uploadTitle={loading ? '파일을 불러오는 중입니다' : '확인할 파일을 드래그하거나 클릭하여 선택'}
-            uploadDescription=".ai · .eps · .svg · .pdf · .psd · .psb"
+            uploadDescription=".ai · .eps · .svg · .pdf · .psd · PNG/JPG/WebP/GIF/AVIF"
             actionLabel="파일 열기"
-            accept=".ai,.eps,.svg,.pdf,.psd,.psb"
+            accept=".ai,.eps,.svg,.pdf,.psd,.png,.jpg,.jpeg,.webp,.gif,.avif"
             disabled={loading}
             onFiles={files => {
               const [file] = files;
@@ -448,7 +483,7 @@ export function IllustratorViewerTab() {
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-[#fbfcfd] bg-[radial-gradient(circle_at_1px_1px,rgba(15,23,42,0.08)_1px,transparent_0)] [background-size:22px_22px]">
+    <div ref={viewerRootRef} className="flex h-full min-h-0 w-full flex-col bg-[#fbfcfd] bg-[radial-gradient(circle_at_1px_1px,rgba(15,23,42,0.08)_1px,transparent_0)] [background-size:22px_22px]">
       <WorkspaceToolbar aria-label="뷰어 작업 도구">
         <div className="flex min-w-48 flex-1 items-center gap-2">
           <div className="grid size-8 shrink-0 place-items-center text-emerald-500">
@@ -509,15 +544,29 @@ export function IllustratorViewerTab() {
                 </button>
               </div>
             )}
-            <button onClick={() => setZoom(z => Math.max(25, z - 25))} className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition hover:bg-slate-50" title="축소"><ZoomOut className="h-4 w-4" /></button>
-            <span className="min-w-14 rounded-lg bg-slate-100 px-3 py-2 text-center text-xs font-black text-slate-700">{zoomLabel}</span>
-            <button onClick={() => setZoom(z => Math.min(800, z + 25))} className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition hover:bg-slate-50" title="확대"><ZoomIn className="h-4 w-4" /></button>
-            <button onClick={() => setZoom(100)} className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition hover:bg-slate-50" title="화면 맞춤"><Maximize2 className="h-4 w-4" /></button>
+            <span className="hidden text-[10px] text-secondary xl:inline">Ctrl + 휠 · 드래그 이동</span>
+            <button onClick={zoomOut} disabled={zoom <= CANVAS_MIN_ZOOM} className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-35" title="축소"><ZoomOut className="h-4 w-4" /></button>
+            <button type="button" onClick={resetZoom} className="min-w-14 rounded-lg bg-slate-100 px-3 py-2 text-center text-xs font-black text-slate-700 hover:bg-slate-200" title="100%로 초기화">{zoomLabel}</button>
+            <button onClick={zoomIn} disabled={zoom >= CANVAS_MAX_ZOOM} className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-35" title="확대"><ZoomIn className="h-4 w-4" /></button>
+            <button onClick={resetZoom} className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition hover:bg-slate-50" title="화면 맞춤"><Maximize2 className="h-4 w-4" /></button>
 
             <button onClick={downloadOriginal} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-black text-white transition hover:bg-slate-700">
               <Download className="h-4 w-4" />
               원본
             </button>
+            {initialWork?.workflowId && initialWork.stepId && initialWork.completionSignal && onWorkflowComplete && (
+              <button
+                type="button"
+                onClick={() => onWorkflowComplete({
+                  workflowId: initialWork.workflowId,
+                  stepId: initialWork.stepId,
+                  completionSignal: initialWork.completionSignal,
+                })}
+                className="inline-flex items-center rounded-lg bg-emerald-600 px-3 py-2 text-xs font-black text-white transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+              >
+                검수 완료하고 AI 작업 계속
+              </button>
+            )}
             <NewWorkButton onConfirm={resetViewerWork} />
           </div>
         )}
@@ -604,7 +653,7 @@ export function IllustratorViewerTab() {
             </div>
           </aside>
 
-          <div className="min-h-0 flex-1 overflow-auto p-4">
+          <div {...viewportProps} className={cn('min-h-0 flex-1 overflow-auto bg-subtle p-4', zoom > 100 && (dragging ? 'cursor-grabbing' : 'cursor-grab'))}>
             <div
               className="relative mx-auto bg-white shadow-2xl"
               style={{
@@ -633,7 +682,7 @@ export function IllustratorViewerTab() {
           </div>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto p-4">
+        <div {...viewportProps} className={cn('min-h-0 flex-1 overflow-auto bg-subtle p-4', zoom > 100 && (dragging ? 'cursor-grabbing' : 'cursor-grab'))}>
           <div
             className="mx-auto bg-white shadow-2xl"
             style={{
@@ -660,7 +709,7 @@ export function IllustratorViewerTab() {
               <iframe
                 src={viewerSrcForPage(viewer.sourceUrl, page)}
                 title={viewer.file.name}
-                className="h-full min-h-[720px] w-full border-0 bg-white"
+                className={cn('h-full min-h-[720px] w-full border-0 bg-white', (modifierActive || zoom > 100) && 'pointer-events-none')}
               />
             )}
           </div>

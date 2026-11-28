@@ -17,15 +17,17 @@ RUN npm run build
 # ==========================================
 FROM node:20-slim
 
-# Install system dependencies (Ghostscript & MuPDF tools)
+# Install system dependencies (Ghostscript, MuPDF, FFmpeg/ffprobe)
 RUN apt-get update && apt-get install -y \
     ghostscript \
     mupdf-tools \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=7860
+ENV WEB_TRUST_PROXY=true
 
 # Install only production runtime npm packages
 COPY package*.json ./

@@ -14,6 +14,18 @@ export type GifPresetId =
   | 'click-pointer'
   | 'pop-zoom';
 
+export type LayerEffectId =
+  | 'text-flash'
+  | 'layer-light-sweep'
+  | 'count-up'
+  | 'pop-bounce'
+  | 'slide-in'
+  | 'fade-in'
+  | 'shake'
+  | 'glow-pulse';
+
+export type GifEffectId = GifPresetId | LayerEffectId;
+
 export type PresetDirection = 'ltr' | 'rtl';
 export type PresetTarget = 'object' | 'region';
 export type PresetSourceFormat = 'png' | 'svg' | 'psd' | 'pdf' | 'ai' | 'eps' | 'html';
@@ -194,6 +206,7 @@ export interface GifStudioState {
   status: 'idle' | 'importing' | 'ready';
   source: GifImageSource | null;
   selection: GifSelection | null;
+  project: GifStudioProjectFileV2 | null;
   error: string | null;
 }
 
@@ -216,8 +229,129 @@ export interface GifSourceFingerprint {
   page?: number;
 }
 
-export interface GifStudioProjectFile {
+export interface SceneTransform {
+  x: number;
+  y: number;
+  anchorX: number;
+  anchorY: number;
+  scaleX: number;
+  scaleY: number;
+  rotationDeg: number;
+  opacity: number;
+}
+
+export type RuntimeTextAlign = 'left' | 'center' | 'right';
+export type RuntimeTextBaseline = 'top' | 'middle' | 'alphabetic' | 'bottom';
+
+export interface RuntimeTextRenderSpec {
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: string;
+  fontStyle: 'normal' | 'italic' | 'oblique';
+  color: string;
+  textAlign: RuntimeTextAlign;
+  textBaseline: RuntimeTextBaseline;
+}
+
+export interface RuntimeTextMetadata {
+  content: string;
+  renderSpec: RuntimeTextRenderSpec | null;
+}
+
+export type SceneAssetSource =
+  | { kind: 'source' }
+  | { kind: 'selection'; selection: GifSelection }
+  | {
+      kind: 'runtime';
+      format: 'psd' | 'svg' | 'html';
+      role: 'layer' | 'element' | 'composite' | 'crop';
+      bounds: Rect;
+      label: string | null;
+      fallback: boolean;
+      text?: RuntimeTextMetadata;
+    };
+
+export interface SceneAsset {
+  id: string;
+  source: SceneAssetSource;
+}
+
+export interface SceneNode {
+  id: string;
+  parentId: string | null;
+  assetId: string | null;
+  zIndex: number;
+  visible: boolean;
+  transform: SceneTransform;
+}
+
+export interface SceneGraph {
+  assets: SceneAsset[];
+  nodes: SceneNode[];
+}
+
+export type AnimationEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
+
+export type EffectParamPrimitive = string | number | boolean | null;
+export type EffectParamValue = EffectParamPrimitive | EffectParamValue[] | { [key: string]: EffectParamValue };
+export interface EffectParams {
+  [key: string]: EffectParamValue;
+}
+
+export interface AnimationClip {
+  id: string;
+  targetNodeIds: string[];
+  presetId: GifEffectId;
+  startMs: number;
+  durationMs: number;
+  easing: AnimationEasing;
+  params: EffectParams;
+}
+
+export interface GifPlaybackSettings {
+  durationMs: number;
+  currentTimeMs: number;
+  loop: boolean;
+  playbackRate: number;
+}
+
+export interface GifExportSettings {
+  width: number;
+  height: number;
+  frameRate: number;
+  loopCount: number;
+  backgroundColor: string | null;
+  colors: number;
+  dither: 'none' | 'sierra2_4a' | 'floyd_steinberg';
+  quality: number;
+  effort: number;
+  qualityPreset: 'high' | 'balanced' | 'light' | 'custom';
+}
+
+export type GifEditorMode = 'layers' | 'regions';
+
+export interface GifEditorSelection {
+  mode: GifEditorMode;
+  selectedNodeIds: string[];
+  selectedClipId: string | null;
+}
+
+export interface GifStudioProjectFileV1 {
   schemaVersion: 1;
   source: GifSourceFingerprint;
   snapshot: GifEditSnapshot;
 }
+
+export interface GifStudioProjectFileV2 {
+  schemaVersion: 2;
+  source: GifSourceFingerprint;
+  scene: SceneGraph;
+  clips: AnimationClip[];
+  playback: GifPlaybackSettings;
+  export: GifExportSettings;
+  editor: GifEditorSelection;
+  /** Compatibility view used by the current single-selection UI. */
+  snapshot: GifEditSnapshot;
+}
+
+export type GifStudioProjectFile = GifStudioProjectFileV2;

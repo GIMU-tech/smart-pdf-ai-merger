@@ -25,12 +25,24 @@ import {
 import { cn } from '../../lib/utils';
 import { moveSelectedItemsAroundTarget, moveSelectedItemsToPosition } from '../../lib/listOrder';
 import { StudioGrid } from '../../ui/layout/StudioGrid';
+import {
+  CANVAS_MAX_ZOOM,
+  CANVAS_MIN_ZOOM,
+  CANVAS_ZOOM_STEP,
+  clampCanvasZoom,
+  useCanvasPanZoom,
+} from '../../ui/hooks/useCanvasPanZoom';
 import { UploadZone } from '../../ui/primitives/UploadZone';
 import { WorkspaceToolbar } from '../../ui/shell/WorkspaceToolbar';
 import { EditableOrderNumber } from '../../ui/workflow/EditableOrderNumber';
 import { FileWorkflowGate } from '../../ui/workflow/FileWorkflowGate';
 import { NewWorkButton } from '../../ui/workflow/NewWorkButton';
-import { runImageProcess, type ImageProcessFile } from './imageClient';
+import type { ImageWorkHandoff } from '../home/workHandoff';
+import {
+  runImageProcess,
+  runImageProcessInMemory,
+  type ImageProcessFile,
+} from './imageClient';
 import type { ImageToolMode, OutputFormat, SplitAxis, SplitStrategy, StitchDirection } from './types';
 
 type PendingFile = {
@@ -68,6 +80,18 @@ type OutputFile = {
   selected: boolean;
 };
 
+type ImageProcessManifest = {
+  options?: {
+    strategy?: string;
+    aiFlowFallback?: {
+      used?: boolean;
+      requestedStrategy?: string;
+      appliedStrategy?: string;
+      reason?: string;
+    };
+  };
+};
+
 type ModeCopy = {
   id: ImageToolMode;
   label: string;
@@ -78,9 +102,6 @@ type ModeCopy = {
 
 const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'webp']);
 const imageOutputPattern = /\.(png|jpe?g|webp|avif|gif|bmp)$/i;
-const previewZoomStep = 25;
-const minPreviewZoom = 25;
-const maxPreviewZoom = 300;
 const fieldControlClassName =
   'h-control-md w-full min-w-0 rounded-control border border-border-strong bg-panel px-3 text-sm text-primary outline-none transition-[border-color,box-shadow] duration-150 focus-visible:border-focus focus-visible:ring-2 focus-visible:ring-focus/20';
 const selectControlClassName = cn(fieldControlClassName, 'font-semibold');
@@ -137,10 +158,6 @@ function previewSplitFileName(template: string, startIndex: number, padding: num
     .replace(/\{end\}/g, '3000')
     .replace(/\{axis\}/g, 'vertical');
   return `${rendered}.${outputFormatExtension(format)}`;
-}
-
-function clampPreviewZoom(value: number) {
-  return Math.min(maxPreviewZoom, Math.max(minPreviewZoom, value));
 }
 
 const modes: ModeCopy[] = [
@@ -254,8 +271,44 @@ async function readImageMetadata(file: File | Blob) {
   }
 }
 
+async function preparePendingFiles(fileList: readonly File[]) {
+  const files: PendingFile[] = [];
+  const rejected: string[] = [];
+
+  for (const file of fileList) {
+    const extension = extensionOfName(file.name);
+    if (!imageExtensions.has(extension)) {
+      rejected.push(file.name);
+      continue;
+    }
+
+    try {
+      const metadata = await readImageMetadata(file);
+      files.push({ id: crypto.randomUUID(), file, extension, ...metadata });
+    } catch (error) {
+      files.push({
+        id: crypto.randomUUID(),
+        file,
+        extension,
+        metadataError: error instanceof Error ? error.message : '이미지 크기를 읽을 수 없습니다.',
+      });
+    }
+  }
+
+  return { files, rejected };
+}
+
 async function outputFilesFromWebZip(zipBlob: Blob, fallbackFileName: string) {
   const zip = await JSZip.loadAsync(zipBlob);
+  const manifestEntry = zip.file('manifest.json');
+  let manifest: ImageProcessManifest | null = null;
+  if (manifestEntry) {
+    try {
+      manifest = JSON.parse(await manifestEntry.async('text')) as ImageProcessManifest;
+    } catch {
+      manifest = null;
+    }
+  }
   const entries = Object.values(zip.files).filter(entry => !entry.dir && entry.name !== 'manifest.json');
   const outputs: OutputFile[] = [];
 
@@ -293,7 +346,11 @@ async function outputFilesFromWebZip(zipBlob: Blob, fallbackFileName: string) {
     });
   }
 
-  return outputs;
+  return { outputs, manifest };
+}
+
+function usedAiFlowFallback(manifest: ImageProcessManifest | null) {
+  return manifest?.options?.aiFlowFallback?.used === true;
 }
 
 function outputFilesFromElectron(files: ImageProcessFile[]) {
@@ -312,9 +369,22 @@ function outputFilesFromElectron(files: ImageProcessFile[]) {
 
 type ImageToolkitTabProps = {
   initialMode?: ImageToolMode;
+  initialWork?: ImageWorkHandoff | null;
+  onWorkflowComplete?: (completion: ImageWorkflowCompletion) => void;
 };
 
-export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps) {
+export type ImageWorkflowCompletion = {
+  workflowId: string;
+  stepId: string;
+  completionSignal: string;
+  artifacts: Array<{ name: string; blob: Blob; mimeType: string }>;
+};
+
+export function ImageToolkitTab({
+  initialMode = 'resize',
+  initialWork = null,
+  onWorkflowComplete,
+}: ImageToolkitTabProps) {
   const [activeMode, setActiveMode] = useState<ImageToolMode>(initialMode);
   const [filesByMode, setFilesByMode] = useState<FilesByMode>(() => createEmptyFilesByMode());
   const [fileDraggingIds, setFileDraggingIds] = useState<string[]>([]);
@@ -347,12 +417,16 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [outputFiles, setOutputFiles] = useState<OutputFile[]>([]);
   const [outputLocation, setOutputLocation] = useState('');
+  const [resultWarning, setResultWarning] = useState('');
   const [bundleBlob, setBundleBlob] = useState<Blob | null>(null);
   const [bundleName, setBundleName] = useState('');
   const [previewOutputId, setPreviewOutputId] = useState('');
   const [previewZoom, setPreviewZoom] = useState(100);
   const inputRef = useRef<HTMLInputElement>(null);
   const htmlFileInputRef = useRef<HTMLInputElement>(null);
+  const appliedInitialWorkIdRef = useRef<string | null>(null);
+  const completedWorkflowRequestIdRef = useRef<string | null>(null);
+  const workflowPendingFileIdsRef = useRef(new Map<string, string[]>());
   const activeUploadMode = activeMode === 'html' ? null : activeMode;
 
   useEffect(() => {
@@ -427,6 +501,19 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
       ? files[0]
       : null;
   const showManualSourcePreview = !hasPreviewOutput && Boolean(manualPreviewFile);
+  const hasPreviewCanvas = hasPreviewOutput || showManualSourcePreview;
+  const {
+    rootRef: previewRootRef,
+    dragging: previewDragging,
+    zoomIn: zoomPreviewIn,
+    zoomOut: zoomPreviewOut,
+    resetZoom: resetPreviewZoom,
+    viewportProps: previewViewportProps,
+  } = useCanvasPanZoom({
+    zoom: previewZoom,
+    setZoom: setPreviewZoom,
+    enabled: hasPreviewCanvas,
+  });
   const previewStatusText =
     activeMode === 'split' && splitPreviewOutputs.length > 0
       ? `${splitPreviewOutputs.length}개 섹션을 대지에 표시 중`
@@ -452,13 +539,13 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
 
       if (event.key === '+' || event.key === '=') {
         event.preventDefault();
-        setPreviewZoom(current => clampPreviewZoom(current + previewZoomStep));
+        setPreviewZoom(current => clampCanvasZoom(current + CANVAS_ZOOM_STEP));
         return;
       }
 
       if (event.key === '-' || event.key === '_') {
         event.preventDefault();
-        setPreviewZoom(current => clampPreviewZoom(current - previewZoomStep));
+        setPreviewZoom(current => clampCanvasZoom(current - CANVAS_ZOOM_STEP));
         return;
       }
 
@@ -476,10 +563,57 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
     setStatusMessage(null);
     setOutputFiles([]);
     setOutputLocation('');
+    setResultWarning('');
     setBundleBlob(null);
     setBundleName('');
     setPreviewOutputId('');
   };
+
+  useEffect(() => {
+    if (!initialWork || appliedInitialWorkIdRef.current === initialWork.requestId) return;
+    appliedInitialWorkIdRef.current = initialWork.requestId;
+
+    const { mode, files: initialFiles, settings } = initialWork;
+    setActiveMode(mode);
+    if (mode === 'html') {
+      setHtmlWorkspaceOpen(true);
+      if (settings.htmlText !== undefined) setHtmlText(settings.htmlText);
+      if (settings.baseUrl !== undefined) setHtmlBaseUrl(settings.baseUrl);
+      if (initialFiles[0]) setHtmlFile(initialFiles[0]);
+      if (settings.outputFormat !== undefined) setOutputFormat(settings.outputFormat);
+      resetOutputs();
+      setErrorMessage(null);
+      return;
+    }
+    if (mode === 'resize' && settings.width !== undefined) setResizeWidth(settings.width);
+    if (mode === 'stitch') {
+      if (settings.width !== undefined) setStitchWidth(settings.width);
+      if (settings.direction !== undefined) setStitchDirection(settings.direction);
+    }
+    if (mode === 'split') {
+      if (settings.maxPixels !== undefined) setSplitMaxPixels(settings.maxPixels);
+      if (settings.axis !== undefined) setSplitAxis(settings.axis);
+      if (settings.strategy !== undefined) setSplitStrategy(settings.strategy);
+    }
+    if (settings.outputFormat !== undefined) setOutputFormat(settings.outputFormat);
+    resetOutputs();
+
+    void preparePendingFiles(initialFiles).then(({ files, rejected }) => {
+      if (files.length > 0) {
+        if (initialWork.workflowId && initialWork.stepId) {
+          workflowPendingFileIdsRef.current.set(initialWork.requestId, files.map(file => file.id));
+        }
+        setFilesByMode(current => ({
+          ...current,
+          [mode]: [...files, ...current[mode]],
+        }));
+        setErrorMessage(null);
+      }
+      if (rejected.length > 0) {
+        setErrorMessage(`지원하지 않는 파일 형식입니다: ${rejected.slice(0, 3).join(', ')}${rejected.length > 3 ? ' 외' : ''}`);
+      }
+    });
+  }, [initialWork]);
 
   const addFiles = async (fileList: FileList | File[] | null) => {
     if (!fileList || !activeUploadMode) return;
@@ -725,12 +859,32 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                   includeManifest: true,
                 };
 
-      const result = await runImageProcess(
-        activeMode,
-        activeMode === 'html' ? [] : files.map(item => item.file),
-        options,
-        activeMode === 'html' ? { htmlText, htmlFile } : {}
-      );
+      const workflowHandoff = initialWork?.workflowId && initialWork.stepId && initialWork.completionSignal
+        && initialWork.mode === activeMode
+        ? initialWork
+        : null;
+      const workflowFileIds = workflowHandoff
+        ? new Set(workflowPendingFileIdsRef.current.get(workflowHandoff.requestId) ?? [])
+        : null;
+      const processingFiles = workflowFileIds
+        ? files.filter(file => workflowFileIds.has(file.id))
+        : files;
+      if (workflowHandoff && activeMode !== 'html' && processingFiles.length === 0) {
+        throw new Error('AI handoff 이미지가 아직 편집기에 준비되지 않았습니다.');
+      }
+      const result = workflowHandoff
+        ? await runImageProcessInMemory(
+            activeMode,
+            activeMode === 'html' ? [] : processingFiles.map(item => item.file),
+            options,
+            activeMode === 'html' ? { htmlText, htmlFile } : {},
+          )
+        : await runImageProcess(
+            activeMode,
+            activeMode === 'html' ? [] : files.map(item => item.file),
+            options,
+            activeMode === 'html' ? { htmlText, htmlFile } : {},
+          );
 
       if (!result) {
         setStatusMessage('저장 폴더 선택이 취소되었습니다.');
@@ -738,12 +892,48 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
       }
 
       if (result.mode === 'web' && result.zipBlob) {
-        const outputs = await outputFilesFromWebZip(result.zipBlob, result.downloadedFileName || 'image_results.zip');
+        const { outputs, manifest } = await outputFilesFromWebZip(
+          result.zipBlob,
+          result.downloadedFileName || 'image_results.zip',
+        );
+        const aiFallbackUsed = activeMode === 'split'
+          && splitStrategy === 'ai-flow'
+          && usedAiFlowFallback(manifest);
         setOutputFiles(outputs);
         setBundleBlob(result.zipBlob);
         setBundleName(result.downloadedFileName || 'image_results.zip');
         setOutputLocation('Web 결과가 준비되었습니다. 필요한 파일만 선택해서 다운로드하세요.');
-        setStatusMessage('처리 완료');
+        setResultWarning(
+          aiFallbackUsed
+            ? '서버에서 AI 분석을 사용할 수 없어 색상과 여백을 기준으로 흐름을 분석해 처리했습니다. 결과의 절단 위치를 확인해 주세요.'
+            : '',
+        );
+        setStatusMessage(
+          aiFallbackUsed
+            ? 'AI 대신 기본 흐름 분석으로 처리 완료'
+            : activeMode === 'split' && splitStrategy === 'ai-flow'
+              ? 'AI 흐름 기준으로 처리 완료'
+              : '처리 완료',
+        );
+        if (
+          workflowHandoff
+          && completedWorkflowRequestIdRef.current !== workflowHandoff.requestId
+        ) {
+          const artifacts = outputs.flatMap(output => output.blob ? [{
+            name: output.fileName,
+            blob: output.blob,
+            mimeType: output.blob.type || `image/${output.format || 'png'}`,
+          }] : []);
+          if (artifacts.length > 0) {
+            completedWorkflowRequestIdRef.current = workflowHandoff.requestId;
+            onWorkflowComplete?.({
+              workflowId: workflowHandoff.workflowId!,
+              stepId: workflowHandoff.stepId!,
+              completionSignal: workflowHandoff.completionSignal!,
+              artifacts,
+            });
+          }
+        }
       } else if (result.mode === 'electron') {
         setOutputFiles(outputFilesFromElectron(result.files || []));
         setOutputLocation(result.saveDirectory);
@@ -766,10 +956,6 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
 
   const setAllOutputsSelected = (selected: boolean) => {
     setOutputFiles(current => current.map(file => ({ ...file, selected })));
-  };
-
-  const adjustPreviewZoom = (delta: number) => {
-    setPreviewZoom(current => clampPreviewZoom(current + delta));
   };
 
   const updateManualCuts = (values: number[]) => {
@@ -970,8 +1156,8 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
               event.currentTarget.value = '';
             }}
           />
-      <StudioGrid>
-        <aside className="min-h-0 min-w-0 overflow-visible xl:overflow-y-auto xl:overscroll-contain">
+      <StudioGrid className="max-[1799px]:!grid-cols-1 max-[1799px]:!grid-rows-none max-[1799px]:!overflow-y-auto">
+        <aside className="min-h-0 min-w-0 overflow-visible min-[1800px]:overflow-y-auto min-[1800px]:overscroll-contain">
           <div className="rounded-panel border border-border bg-panel-translucent p-2 shadow-panel">
             {modes.map(mode => {
               const Icon = mode.icon;
@@ -1181,8 +1367,8 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                         </label>
                       )}
                       {splitStrategy === 'ai-flow' && (
-                        <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] font-medium leading-4 text-blue-700">
-                          Gemini가 섹션 흐름을 먼저 판단하고, 실패하면 기존 흐름 기준으로 처리합니다.
+                        <div className="rounded-md border border-border bg-subtle px-3 py-2 text-[11px] font-medium leading-4 text-secondary">
+                          서버의 AI 분석을 먼저 시도합니다. 사용할 수 없거나 실패하면 색상과 여백을 기준으로 흐름을 분석하며, 완료 후 실제 적용 방식을 알려드립니다.
                         </div>
                       )}
                     </div>
@@ -1312,7 +1498,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
           </div>
         </aside>
 
-        <main className="min-h-0 min-w-0 overflow-visible rounded-panel border border-border bg-panel-translucent shadow-panel xl:overflow-y-auto xl:overscroll-contain">
+        <main className="min-h-0 min-w-0 overflow-visible rounded-panel border border-border bg-panel-translucent shadow-panel min-[1800px]:overflow-y-auto min-[1800px]:overscroll-contain">
           <div className="grid min-h-full gap-4 p-5 2xl:grid-cols-[minmax(320px,0.78fr)_minmax(560px,1.55fr)] 2xl:grid-rows-[auto_auto_1fr] 2xl:items-start">
               <div className="flex min-w-0 flex-wrap items-start justify-between gap-3 2xl:col-start-1 2xl:row-start-1">
                 <div className="min-w-0 flex-1">
@@ -1386,7 +1572,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
               </section>
             )}
 
-            <section className="flex h-[660px] min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-subtle 2xl:col-start-2 2xl:row-start-1 2xl:row-span-4 2xl:h-full 2xl:min-h-[calc(100vh-9rem)] 2xl:self-stretch">
+            <section ref={previewRootRef} className="flex h-[660px] min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-subtle 2xl:col-start-2 2xl:row-start-1 2xl:row-span-4 2xl:h-full 2xl:min-h-[calc(100vh-9rem)] 2xl:self-stretch">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-panel-translucent px-4 py-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -1401,14 +1587,15 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
+                  <span className="mr-1 hidden text-[10px] text-secondary xl:inline">Ctrl + 휠 · 드래그 이동</span>
                   <button
                     type="button"
-                    onClick={() => adjustPreviewZoom(-25)}
-                    disabled={!hasPreviewOutput || previewZoom <= 25}
+                    onClick={zoomPreviewOut}
+                    disabled={!hasPreviewCanvas || previewZoom <= CANVAS_MIN_ZOOM}
                     title="축소"
                     className={cn(
                       'rounded-md border border-gray-200 p-2 transition',
-                      !hasPreviewOutput || previewZoom <= 25
+                      !hasPreviewCanvas || previewZoom <= CANVAS_MIN_ZOOM
                         ? 'cursor-not-allowed text-gray-200'
                         : 'bg-white text-gray-500 hover:bg-gray-50 hover:text-gray-900'
                     )}
@@ -1417,12 +1604,12 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPreviewZoom(100)}
-                    disabled={!hasPreviewOutput}
+                    onClick={resetPreviewZoom}
+                    disabled={!hasPreviewCanvas}
                     title="100%로 보기"
                     className={cn(
                       'inline-flex min-w-16 items-center justify-center gap-1 rounded-md border border-gray-200 px-2 py-2 text-xs font-bold transition',
-                      !hasPreviewOutput
+                      !hasPreviewCanvas
                         ? 'cursor-not-allowed text-gray-200'
                         : 'bg-white text-gray-600 hover:bg-gray-50 hover:text-gray-900'
                     )}
@@ -1432,12 +1619,12 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                   </button>
                   <button
                     type="button"
-                    onClick={() => adjustPreviewZoom(25)}
-                    disabled={!hasPreviewOutput || previewZoom >= 300}
+                    onClick={zoomPreviewIn}
+                    disabled={!hasPreviewCanvas || previewZoom >= CANVAS_MAX_ZOOM}
                     title="확대"
                     className={cn(
                       'rounded-md border border-gray-200 p-2 transition',
-                      !hasPreviewOutput || previewZoom >= 300
+                      !hasPreviewCanvas || previewZoom >= CANVAS_MAX_ZOOM
                         ? 'cursor-not-allowed text-gray-200'
                         : 'bg-white text-gray-500 hover:bg-gray-50 hover:text-gray-900'
                     )}
@@ -1448,7 +1635,8 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
               </div>
 
               <div
-                className="h-[660px] flex-1 overflow-auto bg-[#e8eaee] p-4 2xl:h-auto 2xl:min-h-0"
+                {...previewViewportProps}
+                className={cn('h-[660px] flex-1 overflow-auto bg-[#e8eaee] p-4 2xl:h-auto 2xl:min-h-0', previewZoom > 100 && (previewDragging ? 'cursor-grabbing' : 'cursor-grab'))}
                 style={{
                   backgroundImage:
                     'linear-gradient(rgba(148,163,184,.22) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,.22) 1px, transparent 1px)',
@@ -1463,7 +1651,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                         activeMode === 'split'
                           ? 'flex-col border border-gray-300 bg-gray-200/80 p-6'
                           : activeMode === 'html'
-                            ? 'grid w-[min(1040px,calc(100vw-2rem))] grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4 border border-gray-300 bg-white p-4'
+                            ? 'grid w-full max-w-[1040px] grid-cols-[repeat(auto-fit,minmax(min(180px,100%),1fr))] gap-4 border border-gray-300 bg-white p-4'
                             : 'inline-block border border-gray-300 bg-white p-4'
                       )}
                       style={activeMode === 'split' ? { gap: `${splitPreviewGap}px` } : undefined}
@@ -1758,7 +1946,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                         setFileDropTarget(null);
                       }}
                       className={cn(
-                        'relative grid grid-cols-[28px_36px_52px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 transition-all duration-150 ease-out',
+                        'relative grid grid-cols-[24px_32px_44px_minmax(0,1fr)] items-center gap-2 px-3 py-3 transition-all duration-150 ease-out sm:grid-cols-[28px_36px_52px_minmax(0,1fr)_auto] sm:gap-3 sm:px-4',
                         isDragging ? 'scale-[0.985] bg-slate-100/80 opacity-60' : 'hover:bg-slate-50/70',
                         isSelected && !isDragging ? 'bg-violet-50/60 ring-1 ring-inset ring-violet-200/70' : '',
                         isDropTarget ? 'bg-slate-50 shadow-inner' : ''
@@ -1792,7 +1980,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                         className="w-9"
                         onChange={position => moveFilesToPosition(item.id, position)}
                       />
-                      <div className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-md border border-gray-100 bg-gray-50 p-1">
+                      <div className="flex size-11 items-center justify-center overflow-hidden rounded-md border border-gray-100 bg-gray-50 p-1 sm:size-12">
                         <PreviewImage source={item.file} alt={item.file.name} />
                       </div>
                       <div className="min-w-0">
@@ -1810,7 +1998,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                           <span>예상 {expectedSizeLabel(item)}</span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="col-start-4 flex items-center justify-end gap-1 sm:col-auto">
                         {activeMode === 'stitch' && (
                           <>
                             <button
@@ -1868,7 +2056,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
           </div>
         </main>
 
-          <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-panel-translucent shadow-panel max-xl:h-[min(720px,75vh)] max-xl:min-h-[420px]">
+          <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-panel-translucent shadow-panel max-[1799px]:h-[min(720px,75vh)] max-[1799px]:min-h-[420px]">
           <div className="shrink-0 border-b border-border px-5 py-4">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1887,8 +2075,14 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
 
           <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto overscroll-contain p-5">
             {outputLocation && (
-              <div className="rounded-md border border-emerald-100 bg-emerald-50 px-3 py-3 text-xs font-semibold leading-5 text-emerald-700">
+              <div className="break-words rounded-md border border-emerald-100 bg-emerald-50 px-3 py-3 text-xs font-semibold leading-5 text-emerald-700">
                 {outputLocation}
+              </div>
+            )}
+
+            {resultWarning && (
+              <div role="status" className="break-words rounded-md border border-amber-200 bg-amber-50 px-3 py-3 text-xs font-semibold leading-5 text-amber-800">
+                {resultWarning}
               </div>
             )}
 
@@ -1911,7 +2105,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                   </button>
                 </div>
 
-                <ul className="divide-y divide-gray-100 rounded-md border border-gray-100">
+                <ul className="min-w-0 divide-y divide-gray-100 overflow-hidden rounded-md border border-gray-100">
                   {outputFiles.map(file => {
                     const canPreview = Boolean(file.blob && imageOutputPattern.test(file.fileName));
                     const previewing = activeMode === 'split' ? canPreview : selectedPreviewOutput?.id === file.id;
@@ -1919,7 +2113,7 @@ export function ImageToolkitTab({ initialMode = 'resize' }: ImageToolkitTabProps
                     <li
                       key={file.id}
                       className={cn(
-                        'grid gap-3 px-3 py-3 transition',
+                        'min-w-0 grid gap-3 overflow-hidden px-3 py-3 transition',
                         activeMode !== 'split' && previewing ? 'bg-gray-50' : ''
                       )}
                     >

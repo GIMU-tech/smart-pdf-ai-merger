@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import type { SvgSource } from '../model/types';
 import { hasSvgExtension } from './fileType';
+import { buildSvgScene, type BuiltSvgScene } from './svgSceneBuilder';
 
 export const MAX_SVG_BYTES = 5 * 1024 * 1024;
 export const MAX_SVG_ELEMENTS = 5_000;
@@ -15,7 +16,7 @@ const URL_ATTRIBUTES = new Set([
   'mask', 'src', 'stroke', 'xlink:href',
 ]);
 
-export interface SanitizedSvgImport {
+export interface SanitizedSvgImport extends BuiltSvgScene {
   file: File;
   source: SvgSource;
 }
@@ -181,19 +182,22 @@ export async function sanitizeSvgFile(file: File): Promise<SanitizedSvgImport> {
   ].filter((item): item is string => Boolean(item));
 
   const sanitizedFile = new File([sanitizedMarkup], file.name, { type: 'image/svg+xml', lastModified: file.lastModified });
+  const source: SvgSource = {
+    id: crypto.randomUUID(),
+    kind: 'svg',
+    name: file.name,
+    size: file.size,
+    width: geometry.width,
+    height: geometry.height,
+    coordinateOrigin: { x: geometry.x, y: geometry.y },
+    sanitizedMarkup,
+    objectCount,
+    securityReport,
+  };
+  const builtScene = buildSvgScene(source);
   return {
     file: sanitizedFile,
-    source: {
-      id: crypto.randomUUID(),
-      kind: 'svg',
-      name: file.name,
-      size: file.size,
-      width: geometry.width,
-      height: geometry.height,
-      coordinateOrigin: { x: geometry.x, y: geometry.y },
-      sanitizedMarkup,
-      objectCount,
-      securityReport,
-    },
+    source,
+    ...builtScene,
   };
 }

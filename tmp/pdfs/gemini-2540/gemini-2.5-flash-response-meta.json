@@ -1,0 +1,20 @@
+{
+  "finishReason": "STOP",
+  "usageMetadata": {
+    "promptTokenCount": 8123,
+    "candidatesTokenCount": 3214,
+    "totalTokenCount": 13256,
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 5543
+      },
+      {
+        "modality": "IMAGE",
+        "tokenCount": 2580
+      }
+    ],
+    "thoughtsTokenCount": 1919,
+    "serviceTier": "standard"
+  }
+}

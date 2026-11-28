@@ -1,16 +1,12 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig, loadEnv} from 'vite';
+import {defineConfig} from 'vite';
 
-export default defineConfig(({mode}) => {
-  const env = loadEnv(mode, '.', '');
+export default defineConfig(() => {
   return {
     base: './',
     plugins: [react(), tailwindcss()],
-    define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
-    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -23,7 +19,27 @@ export default defineConfig(({mode}) => {
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
       proxy: {
+        '/ai-review': {
+          target: 'http://127.0.0.1:8080',
+          changeOrigin: true,
+        },
+        '/preflight-ocr': {
+          target: 'http://127.0.0.1:8080',
+          changeOrigin: true,
+        },
         '/gif-export': {
+          target: 'http://127.0.0.1:8080',
+          changeOrigin: true,
+        },
+        '/video-info': {
+          target: 'http://127.0.0.1:8080',
+          changeOrigin: true,
+        },
+        '/video-frame-png': {
+          target: 'http://127.0.0.1:8080',
+          changeOrigin: true,
+        },
+        '/video-gif': {
           target: 'http://127.0.0.1:8080',
           changeOrigin: true,
         },
