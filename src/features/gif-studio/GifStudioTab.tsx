@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { Download, Eye, Film, ImagePlus, Loader2, Redo2, Save, ScanLine, Undo2, Upload } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Download, Eye, Film, ImagePlus, Layers3, Loader2, Redo2, Save, ScanLine, Scissors, Sparkles, Undo2, Upload, X } from 'lucide-react';
 import { StudioGrid } from '../../ui/layout/StudioGrid';
 import { Button } from '../../ui/primitives/Button';
 import { WorkspaceToolbar } from '../../ui/shell/WorkspaceToolbar';
 import { FileWorkflowGate } from '../../ui/workflow/FileWorkflowGate';
 import { NewWorkButton } from '../../ui/workflow/NewWorkButton';
+import { hasGifWorkflowCompletionContext, type GifWorkHandoff } from '../home/gifWorkHandoff';
 import { GifCanvasStage } from './components/GifCanvasStage';
 import { GifPlaybackControls } from './components/GifPlaybackControls';
+import { LayerMotionPanel } from './components/LayerMotionPanel';
+import { MotionTimeline } from './components/MotionTimeline';
 import { GifPresetPanel } from './components/GifPresetPanel';
 import { GifPreviewCanvas } from './components/GifPreviewCanvas';
 import { PdfPageNavigation } from './components/PdfPageNavigation';
 import { PsdLayerList } from './components/PsdLayerList';
+import { SceneLayerList } from './components/SceneLayerList';
 import { gifProjectReducer, initialGifStudioState } from './model/gifProjectReducer';
 import {
   commitEditHistory,
@@ -20,17 +24,27 @@ import {
   undoEditHistory,
 } from './model/editHistory';
 import { DEFAULT_GIF_PRESET, evaluatePreset, getPresetAvailability, GIF_PRESET_DEFINITIONS } from './model/presets';
-import { GIF_STUDIO_PROJECT_MAX_BYTES, parseGifStudioProject, serializeGifStudioProject } from './model/projectFile';
+import { LAYER_EFFECT_DEFINITIONS } from './model/layerEffects';
+import { createLayerAnimationClip, duplicateAnimationClip, sceneHasDrawableRuntimeNode, selectGifFrameRenderMode } from './model/motionEditor';
+import { createGifStudioProject, GIF_STUDIO_PROJECT_MAX_BYTES, parseGifStudioProject, serializeGifStudioProject } from './model/projectFile';
+import type { GifWorkflowCompleteHandler } from './model/workflowCompletion';
 import {
   selectionRectForCanvas,
   type GifEditSnapshot,
+  type AnimationClip,
+  type EffectParamValue,
+  type GifStudioProjectFileV2,
+  type LayerEffectId,
   type GifPresetId,
   type GifSelection,
   type PresetDirection,
   type PresetSourceFormat,
   type Rect,
+  type SceneGraph,
 } from './model/types';
 import { renderPresetFrame } from './render/renderPresetFrame';
+import { renderSceneFrame } from './render/renderSceneFrame';
+import type { RuntimeSceneAssetStore } from './render/runtimeSceneAssetStore';
 import { importAiEpsFile } from './utils/aiEpsImporter';
 import { formatFileSize, hasAiOrEpsExtension, hasHtmlExtension, hasPsdExtension, hasSvgExtension, isPngFile } from './utils/fileType';
 import { sanitizeHtmlFile } from './utils/htmlImporter';
@@ -38,6 +52,11 @@ import { useObjectUrl } from './utils/objectUrl';
 import { hasPdfExtension, openPdfFile, renderPdfPage, type OpenedPdf } from './utils/pdfImporter';
 import { importPsdFile } from './utils/psdImporter';
 import { sanitizeSvgFile } from './utils/svgSanitizer';
+import { VideoGifWorkspace } from './video/VideoGifWorkspace';
+import { GifOutputSettingsPanel } from './output/GifOutputSettingsPanel';
+import { DEFAULT_GIF_OUTPUT_SETTINGS, estimateGifOutput, formatByteSize, gifFrameTimeMs, lastGifFrameTimeMs, toDesignGifEncoderSettings, type GifOutputSettings } from './output/outputSettings';
+
+export type { GifWorkflowCompletion } from './model/workflowCompletion';
 
 function usePrefersReducedMotion() {
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
@@ -81,8 +100,18 @@ const INITIAL_EDIT_SNAPSHOT: GifEditSnapshot = {
   loopCount: 0,
 };
 
+type StudioEditState = {
+  snapshot: GifEditSnapshot;
+  project: GifStudioProjectFileV2 | null;
+};
+
+const INITIAL_STUDIO_EDIT_STATE: StudioEditState = {
+  snapshot: INITIAL_EDIT_SNAPSHOT,
+  project: null,
+};
+
 type GifExportStatus = {
-  kind: 'idle' | 'rendering' | 'uploading' | 'success' | 'error';
+  kind: 'idle' | 'rendering' | 'uploading' | 'success' | 'error' | 'canceled';
   message: string;
   progress: number;
 };
@@ -92,6 +121,11 @@ type ElectronGifExportResponse = {
   canceled: boolean;
   path: string | null;
   error?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  frameCount?: number;
+  durationMs?: number;
 };
 
 type ElectronGifExportApi = {
@@ -136,7 +170,22 @@ function distributeFrameDelays(durationMs: number, frameCount: number) {
   ));
 }
 
-export function GifStudioTab() {
+function throwIfExportAborted(signal: AbortSignal) {
+  if (signal.aborted) throw signal.reason ?? new DOMException('GIF 내보내기를 취소했습니다.', 'AbortError');
+}
+
+function isAbortError(error: unknown) {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
+
+type DesignMotionWorkspaceProps = {
+  active: boolean;
+  initialWork: GifWorkHandoff | null;
+  onInitialWorkAccepted: (requestId: string) => void;
+  onWorkflowComplete?: GifWorkflowCompleteHandler;
+};
+
+function DesignMotionWorkspace({ active, initialWork, onInitialWorkAccepted, onWorkflowComplete }: DesignMotionWorkspaceProps) {
   const [state, dispatch] = useReducer(gifProjectReducer, initialGifStudioState);
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [sourceRaster, setSourceRaster] = useState<Blob | null>(null);
@@ -146,17 +195,26 @@ export function GifStudioTab() {
   const [accentColor, setAccentColor] = useState(INITIAL_EDIT_SNAPSHOT.accentColor);
   const [direction, setDirection] = useState<PresetDirection>(INITIAL_EDIT_SNAPSHOT.direction);
   const [loopCount, setLoopCount] = useState(INITIAL_EDIT_SNAPSHOT.loopCount);
+  const [preparedEffectId, setPreparedEffectId] = useState<LayerEffectId | undefined>(undefined);
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPdfPageRendering, setIsPdfPageRendering] = useState(false);
   const [exportStatus, setExportStatus] = useState<GifExportStatus>({ kind: 'idle', message: '', progress: 0 });
-  const [projectMessage, setProjectMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [layerFallbackWarnings, setLayerFallbackWarnings] = useState<string[]>([]);
+  const [projectMessage, setProjectMessage] = useState<{ kind: 'success' | 'error' | 'info'; text: string } | null>(null);
   const currentTimeRef = useRef(0);
   const pdfDocumentRef = useRef<OpenedPdf['document'] | null>(null);
   const projectInputRef = useRef<HTMLInputElement>(null);
   const currentEditRef = useRef<GifEditSnapshot>(INITIAL_EDIT_SNAPSHOT);
-  const editHistoryRef = useRef(createEditHistory(INITIAL_EDIT_SNAPSHOT));
-  const editGestureStartRef = useRef<GifEditSnapshot | null>(null);
+  const currentStudioEditRef = useRef<StudioEditState>(INITIAL_STUDIO_EDIT_STATE);
+  const editHistoryRef = useRef(createEditHistory(INITIAL_STUDIO_EDIT_STATE));
+  const editGestureStartRef = useRef<StudioEditState | null>(null);
+  const runtimeSceneAssetsRef = useRef<RuntimeSceneAssetStore | null>(null);
+  const pendingHandoffRef = useRef<GifWorkHandoff | null>(null);
+  const acceptedHandoffRequestRef = useRef<string | null>(null);
+  const activeWorkflowRef = useRef<GifWorkHandoff | null>(null);
+  const completedWorkflowRequestIdRef = useRef<string | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
   const [, bumpHistoryRevision] = useReducer((revision: number) => revision + 1, 0);
   const imageUrl = useObjectUrl(sourceRaster ?? sourceFile);
   const prefersReducedMotion = usePrefersReducedMotion();
@@ -169,23 +227,76 @@ export function GifStudioTab() {
       : null,
   };
   const selectedPresetAvailability = getPresetAvailability(presetId, targetContext);
-  const canPreview = hasSelection && selectedPresetAvailability.supported;
+  const sceneFallbackActive = Boolean(runtimeSceneAssetsRef.current?.getSceneFallbackAssetId());
+  const layerSceneAvailable = Boolean(
+    state.project
+    && runtimeSceneAssetsRef.current
+    && sceneHasDrawableRuntimeNode(state.project.scene, assetId => runtimeSceneAssetsRef.current?.has(assetId) ?? false),
+  );
+  const isLayerMode = Boolean(layerSceneAvailable && state.project?.editor.mode === 'layers');
+  const canPreview = isLayerMode
+    ? Boolean(state.project?.clips.length)
+    : hasSelection && selectedPresetAvailability.supported;
+  const outputSettings: GifOutputSettings = state.project ? {
+    width: state.project.export.width,
+    fps: state.project.export.frameRate,
+    colors: state.project.export.colors,
+    dither: state.project.export.dither,
+    loopCount: state.project.export.loopCount,
+    quality: state.project.export.quality,
+    effort: state.project.export.effort,
+    qualityPreset: state.project.export.qualityPreset,
+  } : DEFAULT_GIF_OUTPUT_SETTINGS;
+  const outputEstimate = useMemo(() => estimateGifOutput({
+    sourceWidth: state.source?.width ?? 1,
+    sourceHeight: state.source?.height ?? 1,
+    durationMs,
+    settings: outputSettings,
+    maxWidth: GIF_EXPORT_WIDTH,
+    maxFrames: GIF_EXPORT_MAX_FRAMES,
+    maxDurationMs: 4_000,
+  }), [durationMs, outputSettings.colors, outputSettings.dither, outputSettings.fps, outputSettings.loopCount, outputSettings.quality, outputSettings.width, state.source?.height, state.source?.width]);
+
+  useEffect(() => () => {
+    exportAbortRef.current?.abort();
+    runtimeSceneAssetsRef.current?.clear();
+  }, []);
+
+  useEffect(() => {
+    if (!active) setIsPlaying(false);
+  }, [active]);
 
   const seekTo = useCallback((timeMs: number) => {
     const nextTime = Math.max(0, Math.min(durationMs, timeMs));
     currentTimeRef.current = nextTime;
     setCurrentTimeMs(nextTime);
+    const edit = currentStudioEditRef.current;
+    if (edit.project) currentStudioEditRef.current = {
+      ...edit,
+      project: { ...edit.project, playback: { ...edit.project.playback, currentTimeMs: nextTime } },
+    };
   }, [durationMs]);
 
   const resetPlayback = useCallback(() => {
     currentTimeRef.current = 0;
     setCurrentTimeMs(0);
     setIsPlaying(false);
+    const edit = currentStudioEditRef.current;
+    if (edit.project) currentStudioEditRef.current = {
+      ...edit,
+      project: { ...edit.project, playback: { ...edit.project.playback, currentTimeMs: 0 } },
+    };
   }, []);
 
-  const applyEditSnapshot = useCallback((snapshot: GifEditSnapshot) => {
-    currentEditRef.current = snapshot;
-    dispatch({ type: 'selection-changed', selection: snapshot.selection });
+  const applyStudioEdit = useCallback((edit: StudioEditState) => {
+    currentStudioEditRef.current = edit;
+    currentEditRef.current = edit.snapshot;
+    if (edit.project) dispatch({ type: 'project-loaded', project: edit.project });
+    else {
+      dispatch({ type: 'project-cleared' });
+      dispatch({ type: 'selection-changed', selection: edit.snapshot.selection });
+    }
+    const snapshot = edit.snapshot;
     setPresetId(snapshot.presetId);
     setDurationMs(snapshot.durationMs);
     setIntensity(snapshot.intensity);
@@ -194,12 +305,120 @@ export function GifStudioTab() {
     setLoopCount(snapshot.loopCount);
   }, []);
 
+  const applyEditSnapshot = useCallback((snapshot: GifEditSnapshot) => {
+    const project = currentStudioEditRef.current.project
+      ? { ...currentStudioEditRef.current.project, snapshot }
+      : null;
+    applyStudioEdit({ snapshot, project });
+  }, [applyStudioEdit]);
+
   const commitEditSnapshot = useCallback((snapshot: GifEditSnapshot) => {
-    const nextHistory = commitEditHistory(editHistoryRef.current, snapshot);
+    const project = currentStudioEditRef.current.project
+      ? { ...currentStudioEditRef.current.project, snapshot }
+      : null;
+    const nextHistory = commitEditHistory(editHistoryRef.current, { snapshot, project });
     editHistoryRef.current = nextHistory;
-    applyEditSnapshot(nextHistory.present);
+    applyStudioEdit(nextHistory.present);
     bumpHistoryRevision();
-  }, [applyEditSnapshot]);
+  }, [applyStudioEdit]);
+
+  const commitProject = useCallback((project: GifStudioProjectFileV2) => {
+    const edit = { snapshot: project.snapshot, project };
+    if (editGestureStartRef.current) applyStudioEdit(edit);
+    else {
+      editHistoryRef.current = commitEditHistory(editHistoryRef.current, edit);
+      applyStudioEdit(editHistoryRef.current.present);
+      bumpHistoryRevision();
+    }
+  }, [applyStudioEdit]);
+
+  const prepareHandoffProject = useCallback((project: GifStudioProjectFileV2) => {
+    const handoff = pendingHandoffRef.current;
+    if (!handoff) return project;
+    pendingHandoffRef.current = null;
+    const settings = handoff.settings;
+    setPreparedEffectId(settings.effectId);
+    let next: GifStudioProjectFileV2 = {
+      ...project,
+      snapshot: {
+        ...project.snapshot,
+        presetId: settings.presetId ?? project.snapshot.presetId,
+        durationMs: settings.durationMs ?? project.snapshot.durationMs,
+        loopCount: settings.loopCount === undefined ? project.snapshot.loopCount : Math.min(3, settings.loopCount),
+      },
+      playback: {
+        ...project.playback,
+        durationMs: settings.durationMs ?? project.playback.durationMs,
+        loop: settings.loopCount === undefined ? project.playback.loop : settings.loopCount !== 1,
+      },
+      export: {
+        ...project.export,
+        width: settings.width ?? project.export.width,
+        frameRate: settings.fps ?? project.export.frameRate,
+        loopCount: settings.loopCount ?? project.export.loopCount,
+      },
+    };
+    next.export.height = Math.max(2, Math.floor((project.source.height * next.export.width / Math.max(1, project.source.width)) / 2) * 2);
+
+    const target = settings.targetLayer?.trim().toLocaleLowerCase();
+    const assetById = new Map(next.scene.assets.map(asset => [asset.id, asset]));
+    const matchingNodes = target ? next.scene.nodes.filter(node => {
+      if (!node.assetId) return false;
+      const asset = assetById.get(node.assetId);
+      const runtime = asset?.source.kind === 'runtime' ? asset.source : null;
+      if (!runtime || runtime.fallback || (runtime.role !== 'layer' && runtime.role !== 'element')) return false;
+      return [node.id, node.assetId, runtime.label]
+        .some(value => value?.trim().toLocaleLowerCase() === target);
+    }) : [];
+
+    if (matchingNodes.length === 1) {
+      const selectedNodeId = matchingNodes[0].id;
+      next = { ...next, editor: { ...next.editor, mode: 'layers', selectedNodeIds: [selectedNodeId] } };
+      if (settings.effectId) {
+        const definition = LAYER_EFFECT_DEFINITIONS.find(candidate => candidate.id === settings.effectId);
+        if (definition) {
+          const projectDuration = Math.max(next.playback.durationMs, settings.durationMs ?? definition.defaultDurationMs);
+          const clip = createLayerAnimationClip(
+            settings.effectId,
+            [selectedNodeId],
+            0,
+            settings.durationMs ?? definition.defaultDurationMs,
+            projectDuration,
+          );
+          clip.params = {
+            ...clip.params,
+            ...(settings.effectId === 'count-up' ? {
+              ...(settings.countFrom === undefined ? {} : { start: settings.countFrom }),
+              ...(settings.countTo === undefined ? {} : { end: settings.countTo }),
+              ...(settings.prefix === undefined ? {} : { prefix: settings.prefix }),
+              ...(settings.suffix === undefined ? {} : { suffix: settings.suffix }),
+            } : {}),
+          };
+          next = {
+            ...next,
+            clips: [...next.clips, clip],
+            playback: { ...next.playback, durationMs: projectDuration },
+            editor: { ...next.editor, selectedClipId: clip.id },
+          };
+          setProjectMessage({ kind: 'info', text: `‘${settings.targetLayer}’ 레이어와 ${definition.label} 설정을 준비했습니다. 대상과 타임라인을 직접 확인해주세요.` });
+        }
+      } else {
+        setProjectMessage({ kind: 'info', text: `‘${settings.targetLayer}’ 레이어를 선택했습니다. 적용할 레이어 모션을 직접 선택해주세요.` });
+      }
+    } else if (settings.effectId || settings.targetLayer) {
+      setProjectMessage({
+        kind: 'info',
+        text: matchingNodes.length > 1
+          ? `‘${settings.targetLayer}’와 같은 레이어가 여러 개입니다. 대상 레이어를 하나 직접 선택해주세요.`
+          : '대상 레이어를 확정하지 못했습니다. 레이어를 직접 선택한 뒤 준비된 효과를 적용해주세요.',
+      });
+    } else if (settings.presetId) {
+      setProjectMessage({ kind: 'info', text: '영역 프리셋과 출력 설정을 준비했습니다. 효과를 적용할 영역을 직접 선택해주세요.' });
+    } else {
+      setProjectMessage({ kind: 'info', text: '출력 설정을 준비했습니다. GIF로 만들 영역 또는 레이어를 직접 선택해주세요.' });
+    }
+    return next;
+  }, []);
 
   const updateEditSnapshot = useCallback((patch: Partial<GifEditSnapshot>) => {
     const next = { ...currentEditRef.current, ...patch };
@@ -208,48 +427,83 @@ export function GifStudioTab() {
   }, [applyEditSnapshot, commitEditSnapshot]);
 
   const beginEditGesture = useCallback(() => {
-    if (!editGestureStartRef.current) editGestureStartRef.current = currentEditRef.current;
+    if (!editGestureStartRef.current) editGestureStartRef.current = currentStudioEditRef.current;
   }, []);
 
   const finishEditGesture = useCallback(() => {
     if (!editGestureStartRef.current) return;
     editGestureStartRef.current = null;
-    editHistoryRef.current = commitEditHistory(editHistoryRef.current, currentEditRef.current);
+    editHistoryRef.current = commitEditHistory(editHistoryRef.current, currentStudioEditRef.current);
     bumpHistoryRevision();
   }, []);
 
   const resetHistoryForSourceChange = useCallback(() => {
     editGestureStartRef.current = null;
-    const next = { ...currentEditRef.current, selection: null };
+    const snapshot = { ...currentEditRef.current, selection: null };
+    const next: StudioEditState = { snapshot, project: null };
     editHistoryRef.current = resetEditHistory(next);
-    applyEditSnapshot(next);
+    applyStudioEdit(next);
+    setLayerFallbackWarnings([]);
     setProjectMessage(null);
     bumpHistoryRevision();
-  }, [applyEditSnapshot]);
+  }, [applyStudioEdit]);
+
+  const installImportedScene = useCallback((source: NonNullable<typeof state.source>, scene: SceneGraph, assets: RuntimeSceneAssetStore, warnings: readonly string[] = []) => {
+    runtimeSceneAssetsRef.current?.clear();
+    runtimeSceneAssetsRef.current = assets;
+    const base = createGifStudioProject(source, INITIAL_EDIT_SNAPSHOT);
+    const project: GifStudioProjectFileV2 = prepareHandoffProject({
+      ...base,
+      scene,
+      editor: {
+        mode: assets.getSceneFallbackAssetId() === null && sceneHasDrawableRuntimeNode(scene, assetId => assets.has(assetId)) ? 'layers' : 'regions',
+        selectedNodeIds: [],
+        selectedClipId: null,
+      },
+    });
+    const edit = { snapshot: project.snapshot, project };
+    setLayerFallbackWarnings([...warnings]);
+    editHistoryRef.current = resetEditHistory(edit);
+    applyStudioEdit(edit);
+    bumpHistoryRevision();
+  }, [applyStudioEdit, prepareHandoffProject]);
+
+  const installRegionProject = useCallback((source: NonNullable<typeof state.source>) => {
+    const snapshot = { ...currentEditRef.current, selection: null };
+    const project = prepareHandoffProject(createGifStudioProject(source, snapshot));
+    project.editor = { mode: 'regions', selectedNodeIds: [], selectedClipId: null };
+    project.scene = { assets: [], nodes: [] };
+    project.clips = [];
+    const edit = { snapshot: project.snapshot, project };
+    setLayerFallbackWarnings([]);
+    editHistoryRef.current = resetEditHistory(edit);
+    applyStudioEdit(edit);
+    bumpHistoryRevision();
+  }, [applyStudioEdit, prepareHandoffProject]);
 
   const performUndo = useCallback(() => {
     finishEditGesture();
     const nextHistory = undoEditHistory(editHistoryRef.current);
     if (nextHistory === editHistoryRef.current) return;
     editHistoryRef.current = nextHistory;
-    applyEditSnapshot(nextHistory.present);
+    applyStudioEdit(nextHistory.present);
     resetPlayback();
     setExportStatus({ kind: 'idle', message: '', progress: 0 });
     setProjectMessage(null);
     bumpHistoryRevision();
-  }, [applyEditSnapshot, finishEditGesture, resetPlayback]);
+  }, [applyStudioEdit, finishEditGesture, resetPlayback]);
 
   const performRedo = useCallback(() => {
     finishEditGesture();
     const nextHistory = redoEditHistory(editHistoryRef.current);
     if (nextHistory === editHistoryRef.current) return;
     editHistoryRef.current = nextHistory;
-    applyEditSnapshot(nextHistory.present);
+    applyStudioEdit(nextHistory.present);
     resetPlayback();
     setExportStatus({ kind: 'idle', message: '', progress: 0 });
     setProjectMessage(null);
     bumpHistoryRevision();
-  }, [applyEditSnapshot, finishEditGesture, resetPlayback]);
+  }, [applyStudioEdit, finishEditGesture, resetPlayback]);
 
   useEffect(() => {
     const handleHistoryShortcut = (event: KeyboardEvent) => {
@@ -277,9 +531,7 @@ export function GifStudioTab() {
 
     image.onload = () => {
       if (cancelled) return;
-      dispatch({
-        type: 'import-succeeded',
-        source: {
+      const source = {
           id: crypto.randomUUID(),
           kind: 'png',
           name: sourceFile.name,
@@ -287,13 +539,15 @@ export function GifStudioTab() {
           width: image.naturalWidth,
           height: image.naturalHeight,
           coordinateOrigin: { x: 0, y: 0 },
-        },
-      });
+        } as const;
+      dispatch({ type: 'import-succeeded', source });
+      installRegionProject(source);
     };
     image.onerror = () => {
       if (!cancelled) {
         dispatch({ type: 'import-failed', message: 'PNG 이미지를 열 수 없습니다. 파일이 손상되지 않았는지 확인해 주세요.' });
         setSourceFile(null);
+        pendingHandoffRef.current = null;
       }
     };
     image.src = imageUrl;
@@ -302,7 +556,7 @@ export function GifStudioTab() {
       cancelled = true;
       image.src = '';
     };
-  }, [imageUrl, sourceFile]);
+  }, [imageUrl, installRegionProject, sourceFile]);
 
   useEffect(() => {
     if (!isPlaying || prefersReducedMotion || !canPreview) return;
@@ -315,6 +569,11 @@ export function GifStudioTab() {
       const nextTime = (startTime + now - playbackStart) % durationMs;
       currentTimeRef.current = nextTime;
       setCurrentTimeMs(nextTime);
+      const edit = currentStudioEditRef.current;
+      if (edit.project) currentStudioEditRef.current = {
+        ...edit,
+        project: { ...edit.project, playback: { ...edit.project.playback, currentTimeMs: nextTime } },
+      };
       animationFrameId = requestAnimationFrame(renderNextFrame);
     };
 
@@ -326,12 +585,16 @@ export function GifStudioTab() {
     if (prefersReducedMotion || !canPreview) setIsPlaying(false);
   }, [canPreview, prefersReducedMotion]);
 
-  const handleFileSelected = async (file: File) => {
+  const handleFileSelected = async (file: File, workflowHandoff: GifWorkHandoff | null = null) => {
+    pendingHandoffRef.current = workflowHandoff;
+    activeWorkflowRef.current = workflowHandoff;
     try {
       resetPlayback();
       setExportStatus({ kind: 'idle', message: '', progress: 0 });
       setIsPdfPageRendering(false);
       releasePdfDocument();
+      runtimeSceneAssetsRef.current?.clear();
+      runtimeSceneAssetsRef.current = null;
       setSourceFile(null);
       setSourceRaster(null);
       resetHistoryForSourceChange();
@@ -345,6 +608,7 @@ export function GifStudioTab() {
           setSourceFile(file);
           setSourceRaster(rendered.blob);
           dispatch({ type: 'import-succeeded', source: rendered.source });
+          installRegionProject(rendered.source);
         } catch (error) {
           releasePdfDocument();
           throw error;
@@ -359,6 +623,7 @@ export function GifStudioTab() {
           setSourceFile(file);
           setSourceRaster(rendered.blob);
           dispatch({ type: 'import-succeeded', source: rendered.source });
+          installRegionProject(rendered.source);
         } catch (error) {
           releasePdfDocument();
           throw error;
@@ -370,12 +635,14 @@ export function GifStudioTab() {
         setSourceFile(file);
         setSourceRaster(imported.previewBlob);
         dispatch({ type: 'import-succeeded', source: imported.source });
+        installImportedScene(imported.source, imported.scene, imported.runtimeAssets);
         return;
       }
       if (hasSvgExtension(file)) {
         const imported = await sanitizeSvgFile(file);
         setSourceFile(imported.file);
         dispatch({ type: 'import-succeeded', source: imported.source });
+        installImportedScene(imported.source, imported.scene, imported.runtimeAssets, imported.warnings);
         return;
       }
       if (hasHtmlExtension(file)) {
@@ -383,14 +650,19 @@ export function GifStudioTab() {
         setSourceFile(file);
         setSourceRaster(imported.renderBlob);
         dispatch({ type: 'import-succeeded', source: imported.source });
+        installImportedScene(imported.source, imported.scene, imported.runtimeAssets, imported.warnings);
         return;
       }
       if (!(await isPngFile(file))) {
+        pendingHandoffRef.current = null;
+        activeWorkflowRef.current = null;
         dispatch({ type: 'import-failed', message: '확장자와 파일 내용이 일치하는 PNG, SVG, PSD, PDF, AI, EPS 또는 HTML만 업로드할 수 있습니다.' });
         return;
       }
       setSourceFile(file);
     } catch (error) {
+      pendingHandoffRef.current = null;
+      activeWorkflowRef.current = null;
       setSourceFile(null);
       setSourceRaster(null);
       dispatch({
@@ -417,6 +689,7 @@ export function GifStudioTab() {
       const rendered = await renderPdfPage(pdfDocumentRef.current, sourceFile, pageNumber);
       setSourceRaster(rendered.blob);
       dispatch({ type: 'import-succeeded', source: rendered.source });
+      installRegionProject(rendered.source);
     } catch (error) {
       dispatch({
         type: 'import-failed',
@@ -428,9 +701,15 @@ export function GifStudioTab() {
   };
 
   const resetStudio = () => {
+    pendingHandoffRef.current = null;
+    activeWorkflowRef.current = null;
+    exportAbortRef.current?.abort();
     releasePdfDocument();
+    runtimeSceneAssetsRef.current?.clear();
+    runtimeSceneAssetsRef.current = null;
     setSourceFile(null);
     setSourceRaster(null);
+    setPreparedEffectId(undefined);
     setIsPdfPageRendering(false);
     resetPlayback();
     setExportStatus({ kind: 'idle', message: '', progress: 0 });
@@ -472,7 +751,10 @@ export function GifStudioTab() {
     if (!state.source) return;
     try {
       finishEditGesture();
-      const json = serializeGifStudioProject(state.source, currentEditRef.current);
+      const value = currentStudioEditRef.current.project
+        ? { ...currentStudioEditRef.current.project, snapshot: currentEditRef.current }
+        : currentEditRef.current;
+      const json = serializeGifStudioProject(state.source, value);
       const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -494,8 +776,9 @@ export function GifStudioTab() {
       const json = await file.text();
       const project = parseGifStudioProject(json, state.source);
       finishEditGesture();
-      commitEditSnapshot(project.snapshot);
-      resetPlayback();
+      editHistoryRef.current = commitEditHistory(editHistoryRef.current, { snapshot: project.snapshot, project });
+      applyStudioEdit(editHistoryRef.current.present);
+      seekTo(project.playback.currentTimeMs);
       setExportStatus({ kind: 'idle', message: '', progress: 0 });
       setProjectMessage({ kind: 'success', text: '현재 원본에 프로젝트 설정을 적용했습니다.' });
     } catch (error) {
@@ -505,42 +788,108 @@ export function GifStudioTab() {
 
   const progress = durationMs > 0 ? currentTimeMs / durationMs : 0;
   const isExporting = exportStatus.kind === 'rendering' || exportStatus.kind === 'uploading';
+  const isElectronRuntime = typeof window !== 'undefined'
+    && Boolean((window as unknown as { electronAPI?: ElectronGifExportApi }).electronAPI?.isElectron?.());
+  const canCancelExport = isExporting && (!isElectronRuntime || exportStatus.kind === 'rendering');
   const canUndo = editHistoryRef.current.past.length > 0;
   const canRedo = editHistoryRef.current.future.length > 0;
 
+  const cancelExport = useCallback(() => {
+    exportAbortRef.current?.abort();
+  }, []);
+
+  const completeWorkflowExport = useCallback((blob: Blob, name: string) => {
+    const handoff = activeWorkflowRef.current;
+    if (!hasGifWorkflowCompletionContext(handoff)
+      || !onWorkflowComplete
+      || completedWorkflowRequestIdRef.current === handoff.requestId) return;
+    onWorkflowComplete({
+      workflowId: handoff.workflowId,
+      stepId: handoff.stepId,
+      completionSignal: handoff.completionSignal,
+      mode: 'design',
+      artifacts: [{ name, blob, mimeType: 'image/gif' }],
+    });
+    completedWorkflowRequestIdRef.current = handoff.requestId;
+  }, [onWorkflowComplete]);
+
   const handleExportGif = async () => {
-    if (!state.source || !imageUrl || !hasRenderableSelection(canvasSelection) || isExporting) return;
+    if (!state.source || !imageUrl || isExporting || exportAbortRef.current) return;
+    const currentProject = currentStudioEditRef.current.project;
+    const currentLayerAssets = runtimeSceneAssetsRef.current;
+    const renderMode = selectGifFrameRenderMode({
+      layerMode: isLayerMode,
+      sceneReady: Boolean(currentProject && currentLayerAssets && currentProject.clips.length > 0),
+      regionReady: hasRenderableSelection(canvasSelection),
+    });
+    if (!renderMode) return;
+    const layerProject = renderMode === 'scene' ? currentProject : null;
+    const layerAssets = renderMode === 'scene' ? currentLayerAssets : null;
+    const regionSelection = renderMode === 'region' && hasRenderableSelection(canvasSelection) ? canvasSelection : null;
 
     setIsPlaying(false);
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    const { signal } = controller;
+    setExportStatus({ kind: 'rendering', message: 'GIF 프레임 준비 중', progress: 0 });
     try {
-      const frameCount = Math.min(
-        GIF_EXPORT_MAX_FRAMES,
-        Math.max(2, Math.round((durationMs / 1000) * GIF_EXPORT_FPS)),
-      );
+      throwIfExportAborted(signal);
+      if (outputEstimate.violations.length) throw new Error(outputEstimate.violations[0]);
+      const exportFps = outputSettings.fps;
+      const encoderSettings = toDesignGifEncoderSettings(outputSettings);
+      const frameCount = outputEstimate.frameCount;
       const delays = distributeFrameDelays(durationMs, frameCount);
-      const outputWidth = Math.max(1, Math.round(Math.min(GIF_EXPORT_WIDTH, state.source.width)));
-      const outputHeight = Math.max(1, Math.round(state.source.height * (outputWidth / state.source.width)));
+      const outputWidth = outputEstimate.width;
+      const outputHeight = outputEstimate.height;
       const scale = outputWidth / state.source.width;
-      const exportSelection = {
-        x: canvasSelection.x * scale,
-        y: canvasSelection.y * scale,
-        width: canvasSelection.width * scale,
-        height: canvasSelection.height * scale,
-      };
-      const image = await loadExportImage(imageUrl);
+      const exportSelection = regionSelection ? {
+        x: regionSelection.x * scale,
+        y: regionSelection.y * scale,
+        width: regionSelection.width * scale,
+        height: regionSelection.height * scale,
+      } : null;
+      const image = layerProject ? null : await loadExportImage(imageUrl);
+      throwIfExportAborted(signal);
       const canvas = document.createElement('canvas');
       canvas.width = outputWidth;
       canvas.height = outputHeight;
       const context = canvas.getContext('2d');
       if (!context) throw new Error('브라우저에서 GIF 프레임 캔버스를 만들 수 없습니다.');
+      const sceneCanvas = layerProject ? document.createElement('canvas') : null;
+      if (sceneCanvas) {
+        sceneCanvas.width = state.source.width;
+        sceneCanvas.height = state.source.height;
+      }
+      const sceneContext = sceneCanvas?.getContext('2d') ?? null;
+      if (layerProject && !sceneContext) throw new Error('브라우저에서 레이어 장면 캔버스를 만들 수 없습니다.');
 
       const frameBlobs: Blob[] = [];
       let totalBytes = 0;
       for (let index = 0; index < frameCount; index += 1) {
-        const frameProgress = index / frameCount;
-        const frame = evaluatePreset(presetId, frameProgress, exportSelection, { intensity, accentColor, direction });
-        renderPresetFrame(context, image, outputWidth, outputHeight, frame);
+        throwIfExportAborted(signal);
+        const frameTimeMs = gifFrameTimeMs(durationMs, frameCount, index);
+        const frameProgress = frameTimeMs / Math.max(1, durationMs);
+        if (layerProject && layerAssets && sceneCanvas && sceneContext) {
+          await renderSceneFrame(
+            sceneContext,
+            layerProject.scene,
+            layerProject.clips,
+            frameTimeMs,
+            layerAssets,
+            state.source.width,
+            state.source.height,
+            {},
+            layerProject.export.backgroundColor,
+            { ignoreSceneFallback: true },
+          );
+          context.clearRect(0, 0, outputWidth, outputHeight);
+          context.drawImage(sceneCanvas, 0, 0, outputWidth, outputHeight);
+        } else if (image && exportSelection) {
+          const frame = evaluatePreset(presetId, frameProgress, exportSelection, { intensity, accentColor, direction });
+          renderPresetFrame(context, image, outputWidth, outputHeight, frame);
+        }
         const blob = await canvasToPng(canvas);
+        throwIfExportAborted(signal);
         if (blob.size > GIF_EXPORT_MAX_FRAME_BYTES) {
           throw new Error('생성된 PNG 프레임이 8MB 제한을 초과했습니다.');
         }
@@ -562,6 +911,7 @@ export function GifStudioTab() {
         if (!electronApi.gifExport) {
           throw new Error('Electron GIF 저장 API를 사용할 수 없습니다.');
         }
+        throwIfExportAborted(signal);
         setExportStatus({ kind: 'uploading', message: '앱에서 GIF 인코딩 중', progress: 92 });
         const result = await electronApi.gifExport({
           frames: await Promise.all(frameBlobs.map(blob => blob.arrayBuffer())),
@@ -569,10 +919,10 @@ export function GifStudioTab() {
           options: {
             width: outputWidth,
             durationMs,
-            loopCount,
-            colors: 256,
-            dither: 0.75,
-            effort: 7,
+            loopCount: encoderSettings.loopCount,
+            colors: encoderSettings.colors,
+            dither: encoderSettings.dither,
+            effort: encoderSettings.effort,
             delays,
           },
         });
@@ -580,12 +930,12 @@ export function GifStudioTab() {
           throw new Error(result.error || 'Electron GIF 저장에 실패했습니다.');
         }
         if (result.canceled) {
-          setExportStatus({ kind: 'success', message: 'GIF 저장을 취소했습니다.', progress: 0 });
+          setExportStatus({ kind: 'canceled', message: 'GIF 저장을 취소했습니다.', progress: 0 });
           return;
         }
         setExportStatus({
           kind: 'success',
-          message: `${outputWidth} × ${outputHeight}px · ${frameCount}프레임 GIF를 저장했습니다. ${result.path ?? ''}`.trim(),
+          message: `${result.width ?? outputWidth} × ${result.height ?? outputHeight}px · ${result.frameCount ?? frameCount}프레임 · ${formatByteSize(result.bytes ?? 0)} GIF를 저장했습니다. ${result.path ?? ''}`.trim(),
           progress: 100,
         });
         return;
@@ -596,18 +946,18 @@ export function GifStudioTab() {
         formData.append('frames', blob, `frame-${String(index).padStart(3, '0')}.png`);
       });
       formData.append('options', JSON.stringify({
-        width: GIF_EXPORT_WIDTH,
-        fps: GIF_EXPORT_FPS,
+        width: outputWidth,
+        fps: exportFps,
         durationMs,
-        loopCount,
-        colors: 256,
-        dither: 0.75,
-        effort: 7,
+        loopCount: encoderSettings.loopCount,
+        colors: encoderSettings.colors,
+        dither: encoderSettings.dither,
+        effort: encoderSettings.effort,
         delays,
       }));
 
       setExportStatus({ kind: 'uploading', message: '서버에서 GIF 인코딩 중', progress: 92 });
-      const response = await fetch('/gif-export', { method: 'POST', body: formData });
+      const response = await fetch('/gif-export', { method: 'POST', body: formData, signal });
       if (!response.ok) {
         let message = 'GIF 내보내기에 실패했습니다.';
         try {
@@ -618,6 +968,7 @@ export function GifStudioTab() {
       }
 
       const gifBlob = await response.blob();
+      throwIfExportAborted(signal);
       const signature = new TextDecoder('ascii').decode(await gifBlob.slice(0, 6).arrayBuffer());
       if (gifBlob.size === 0 || (signature !== 'GIF87a' && signature !== 'GIF89a')) {
         throw new Error('서버 응답이 올바른 GIF 파일이 아닙니다.');
@@ -626,7 +977,8 @@ export function GifStudioTab() {
       const downloadUrl = URL.createObjectURL(gifBlob);
       const anchor = document.createElement('a');
       anchor.href = downloadUrl;
-      anchor.download = `${baseName}-motion.gif`;
+      const fileName = `${baseName}-motion.gif`;
+      anchor.download = fileName;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
@@ -634,16 +986,182 @@ export function GifStudioTab() {
 
       setExportStatus({
         kind: 'success',
-        message: `${outputWidth} × ${outputHeight}px · ${frameCount}프레임 GIF를 다운로드했습니다.`,
+        message: `${outputWidth} × ${outputHeight}px · ${frameCount}프레임 · ${formatByteSize(gifBlob.size)} GIF를 다운로드했습니다.`,
         progress: 100,
       });
+      completeWorkflowExport(gifBlob, fileName);
     } catch (error) {
-      setExportStatus({
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'GIF 내보내기에 실패했습니다.',
-        progress: 0,
-      });
+      if (isAbortError(error)) setExportStatus({ kind: 'canceled', message: 'GIF 내보내기를 취소했습니다.', progress: 0 });
+      else setExportStatus({
+          kind: 'error',
+          message: error instanceof Error ? error.message : 'GIF 내보내기에 실패했습니다.',
+          progress: 0,
+        });
+    } finally {
+      if (exportAbortRef.current === controller) exportAbortRef.current = null;
     }
+  };
+
+  const updateLayerProject = (updater: (project: GifStudioProjectFileV2) => GifStudioProjectFileV2) => {
+    const project = currentStudioEditRef.current.project;
+    if (!project) return;
+    commitProject(updater(project));
+    setExportStatus({ kind: 'idle', message: '', progress: 0 });
+  };
+
+  const handleOutputSettingsChange = (settings: GifOutputSettings) => {
+    const snapshotLoopCount = Number.isInteger(settings.loopCount) && settings.loopCount >= 0
+      ? Math.min(3, settings.loopCount)
+      : currentEditRef.current.loopCount;
+    updateLayerProject(project => ({
+      ...project,
+      export: { ...project.export, width: settings.width, height: Math.max(2, Math.floor((project.source.height * settings.width / Math.max(1, project.source.width)) / 2) * 2), frameRate: settings.fps, loopCount: settings.loopCount, colors: settings.colors, dither: settings.dither, quality: settings.quality, effort: settings.effort, qualityPreset: settings.qualityPreset },
+      snapshot: { ...project.snapshot, loopCount: snapshotLoopCount },
+    }));
+    setLoopCount(snapshotLoopCount);
+  };
+
+  const handleExportPngFrame = async (timeMs: number, suffix: string) => {
+    if (!state.source || !imageUrl || !canPreview) return;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = outputEstimate.width;
+      canvas.height = outputEstimate.height;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('PNG 프레임 캔버스를 만들 수 없습니다.');
+      const project = currentStudioEditRef.current.project;
+      const assets = runtimeSceneAssetsRef.current;
+      if (isLayerMode && project && assets) {
+        const sceneCanvas = document.createElement('canvas');
+        sceneCanvas.width = state.source.width;
+        sceneCanvas.height = state.source.height;
+        const sceneContext = sceneCanvas.getContext('2d');
+        if (!sceneContext) throw new Error('레이어 프레임 캔버스를 만들 수 없습니다.');
+        await renderSceneFrame(sceneContext, project.scene, project.clips, timeMs, assets, state.source.width, state.source.height, {}, project.export.backgroundColor, { ignoreSceneFallback: true });
+        context.drawImage(sceneCanvas, 0, 0, canvas.width, canvas.height);
+      } else if (hasRenderableSelection(canvasSelection)) {
+        const image = await loadExportImage(imageUrl);
+        const scale = canvas.width / state.source.width;
+        const selection = { x: canvasSelection.x * scale, y: canvasSelection.y * scale, width: canvasSelection.width * scale, height: canvasSelection.height * scale };
+        const frame = evaluatePreset(presetId, Math.max(0, Math.min(1, timeMs / Math.max(1, durationMs))), selection, { intensity, accentColor, direction });
+        renderPresetFrame(context, image, canvas.width, canvas.height, frame);
+      }
+      const blob = await canvasToPng(canvas);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${state.source.name.replace(/\.[^.]+$/, '')}-${suffix}.png`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setExportStatus({ kind: 'error', message: error instanceof Error ? error.message : 'PNG 프레임 저장에 실패했습니다.', progress: 0 });
+    }
+  };
+
+  useEffect(() => {
+    if (!initialWork || initialWork.mode !== 'design' || acceptedHandoffRequestRef.current === initialWork.requestId) return;
+    const [file] = initialWork.files;
+    acceptedHandoffRequestRef.current = initialWork.requestId;
+    if (!file) {
+      setProjectMessage({ kind: 'error', text: '편집기로 전달할 GIF 소스 파일이 없습니다.' });
+      onInitialWorkAccepted(initialWork.requestId);
+      return;
+    }
+    onInitialWorkAccepted(initialWork.requestId);
+    void handleFileSelected(file, initialWork);
+  }, [initialWork, onInitialWorkAccepted]);
+
+  const handleNodeSelectionChange = (selectedNodeIds: string[]) => {
+    updateLayerProject(project => ({
+      ...project,
+      editor: { ...project.editor, selectedNodeIds },
+    }));
+  };
+
+  const handleLayerModeChange = (mode: 'layers' | 'regions') => {
+    updateLayerProject(project => ({ ...project, editor: { ...project.editor, mode } }));
+    resetPlayback();
+  };
+
+  const handleAddLayerEffect = (effectId: LayerEffectId) => {
+    const project = currentStudioEditRef.current.project;
+    if (!project || project.editor.selectedNodeIds.length === 0) return;
+    const definition = LAYER_EFFECT_DEFINITIONS.find(candidate => candidate.id === effectId);
+    if (!definition) return;
+    const clip = createLayerAnimationClip(
+      effectId,
+      project.editor.selectedNodeIds,
+      Math.min(Math.round(currentTimeRef.current), Math.max(0, project.playback.durationMs - 100)),
+      definition.defaultDurationMs,
+      project.playback.durationMs,
+    );
+    updateLayerProject(current => ({
+      ...current,
+      clips: [...current.clips, clip],
+      editor: { ...current.editor, selectedClipId: clip.id },
+    }));
+    setProjectMessage({ kind: 'success', text: `${definition.label} 클립을 추가했습니다.` });
+  };
+
+  const handleSelectClip = (selectedClipId: string | null) => {
+    updateLayerProject(project => ({ ...project, editor: { ...project.editor, selectedClipId } }));
+  };
+
+  const handleDeleteClip = () => {
+    const project = currentStudioEditRef.current.project;
+    const clipId = project?.editor.selectedClipId;
+    if (!project || !clipId) return;
+    const clips = project.clips.filter(clip => clip.id !== clipId);
+    updateLayerProject(current => ({
+      ...current,
+      clips,
+      editor: { ...current.editor, selectedClipId: clips[0]?.id ?? null },
+    }));
+  };
+
+  const handleDuplicateClip = () => {
+    const project = currentStudioEditRef.current.project;
+    const clip = project?.clips.find(candidate => candidate.id === project.editor.selectedClipId);
+    if (!project || !clip) return;
+    const duplicate = duplicateAnimationClip(clip, project.playback.durationMs);
+    updateLayerProject(current => ({
+      ...current,
+      clips: [...current.clips, duplicate],
+      editor: { ...current.editor, selectedClipId: duplicate.id },
+    }));
+  };
+
+  const handleUpdateClip = (clipId: string, patch: Partial<AnimationClip>) => {
+    updateLayerProject(project => ({
+      ...project,
+      clips: project.clips.map(clip => clip.id === clipId ? { ...clip, ...patch } : clip),
+    }));
+  };
+
+  const handleUpdateSelectedClip = (patch: Partial<AnimationClip>) => {
+    const clipId = currentStudioEditRef.current.project?.editor.selectedClipId;
+    if (clipId) handleUpdateClip(clipId, patch);
+  };
+
+  const handleUpdateSelectedClipParams = (patch: Record<string, EffectParamValue>) => {
+    const project = currentStudioEditRef.current.project;
+    const clip = project?.clips.find(candidate => candidate.id === project.editor.selectedClipId);
+    if (clip) handleUpdateClip(clip.id, { params: { ...clip.params, ...patch } });
+  };
+
+  const handleTimelineDurationChange = (nextDurationMs: number) => {
+    const duration = Math.max(600, Math.min(4000, Math.round(nextDurationMs)));
+    updateLayerProject(project => ({
+      ...project,
+      snapshot: { ...project.snapshot, durationMs: duration },
+      playback: { ...project.playback, durationMs: duration, currentTimeMs: Math.min(project.playback.currentTimeMs, duration) },
+      clips: project.clips.map(clip => {
+        const clipDuration = Math.min(clip.durationMs, duration);
+        return { ...clip, durationMs: clipDuration, startMs: Math.min(clip.startMs, duration - clipDuration) };
+      }),
+    }));
+    setDurationMs(duration);
+    seekTo(Math.min(currentTimeRef.current, duration));
   };
 
   if (!state.source) {
@@ -737,7 +1255,7 @@ export function GifStudioTab() {
       {projectMessage && (
         <p
           role="status"
-          className={`mt-3 shrink-0 rounded-control border px-4 py-2.5 text-xs font-bold ${projectMessage.kind === 'success' ? 'border-success/20 bg-success-subtle text-success' : 'border-danger/20 bg-danger-subtle text-danger'}`}
+          className={`mt-3 shrink-0 rounded-control border px-4 py-2.5 text-xs font-bold ${projectMessage.kind === 'success' ? 'border-success/20 bg-success-subtle text-success' : projectMessage.kind === 'info' ? 'border-warning/20 bg-warning-subtle text-amber-800' : 'border-danger/20 bg-danger-subtle text-danger'}`}
         >
           {projectMessage.text}
         </p>
@@ -802,6 +1320,37 @@ export function GifStudioTab() {
                 정적 디자인 BETA입니다. 원본 HTML 재저장, JavaScript 실행, 동적 상태, 외부 폰트·이미지는 지원하지 않습니다.
               </p>
             )}
+            {(state.source?.kind === 'svg' || state.source?.kind === 'html') && (
+              <div role="status" className="mt-3 rounded-control border border-warning/20 bg-warning-subtle px-2.5 py-2 text-[10px] font-bold leading-4 text-amber-800">
+                <p>
+                  {state.source.kind === 'svg'
+                    ? '브라우저가 개별 SVG 레이어를 해석하지 못하면 정제된 원본의 해당 영역을 fallback 이미지로 사용합니다. 이 레이어는 효과 합성이 원본과 다를 수 있습니다.'
+                    : 'HTML 레이어는 CSS 합성을 보존하기 위해 전체 렌더 또는 해당 영역의 fallback 이미지를 사용할 수 있습니다. 이 레이어는 효과 합성이 원본과 다를 수 있습니다.'}
+                </p>
+                {layerFallbackWarnings.length > 0 && (
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    {layerFallbackWarnings.map(warning => <li key={warning}>{warning}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+            {layerSceneAvailable && state.project && (
+              <fieldset className="mt-3 rounded-control border border-border bg-subtle p-2">
+                <legend className="px-1 text-[10px] font-extrabold text-muted">편집 모드</legend>
+                <div className="grid grid-cols-2 gap-1">
+                  <button type="button" aria-pressed={isLayerMode} onClick={() => handleLayerModeChange('layers')} className={`inline-flex items-center justify-center gap-1.5 rounded-control border px-2 py-2 text-[11px] font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${isLayerMode ? 'border-action bg-action text-on-action' : 'border-border bg-panel text-secondary'}`}><Layers3 className="size-3.5" aria-hidden="true" />레이어 모션</button>
+                  <button type="button" aria-pressed={!isLayerMode} onClick={() => handleLayerModeChange('regions')} className={`inline-flex items-center justify-center gap-1.5 rounded-control border px-2 py-2 text-[11px] font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${!isLayerMode ? 'border-action bg-action text-on-action' : 'border-border bg-panel text-secondary'}`}><ScanLine className="size-3.5" aria-hidden="true" />간편 영역</button>
+                </div>
+                {sceneFallbackActive && isLayerMode && (
+                  <p role="status" className="mt-2 rounded-control border border-warning/20 bg-warning-subtle px-2.5 py-2 text-[10px] font-bold leading-4 text-amber-800">
+                    레이어 모드에서는 일부 Photoshop 효과 또는 CSS 합성이 원본과 다르게 보일 수 있습니다.
+                  </p>
+                )}
+              </fieldset>
+            )}
+            {isLayerMode && state.project && (
+              <SceneLayerList scene={state.project.scene} selectedNodeIds={state.project.editor.selectedNodeIds} onSelectionChange={handleNodeSelectionChange} />
+            )}
             {state.source?.kind === 'pdf' && (
               <PdfPageNavigation
                 source={state.source}
@@ -809,15 +1358,13 @@ export function GifStudioTab() {
                 onPageChange={pageNumber => void handlePdfPageChange(pageNumber)}
               />
             )}
-            {state.source?.kind === 'psd' && (
-              <>
-                {state.source.warnings.map(warning => (
-                  <p key={warning} className="mt-3 rounded-control border border-warning/20 bg-warning-subtle px-2.5 py-2 text-[10px] font-bold leading-4 text-amber-800">
-                    {warning}
-                  </p>
-                ))}
-                <PsdLayerList source={state.source} selection={state.selection} onSelectionChange={handleSelectionChange} />
-              </>
+            {state.source?.kind === 'psd' && state.source.warnings.map(warning => (
+              <p key={warning} className="mt-3 rounded-control border border-warning/20 bg-warning-subtle px-2.5 py-2 text-[10px] font-bold leading-4 text-amber-800">
+                {warning}
+              </p>
+            ))}
+            {state.source?.kind === 'psd' && !isLayerMode && (
+              <PsdLayerList source={state.source} selection={state.selection} onSelectionChange={handleSelectionChange} />
             )}
             {state.error && <p role="alert" className="mt-3 rounded-control border border-danger/20 bg-danger-subtle px-3 py-2.5 text-xs font-bold text-danger">{state.error}</p>}
           </div>
@@ -832,7 +1379,7 @@ export function GifStudioTab() {
               </div>
               <span className="inline-flex min-w-0 items-center gap-1.5 rounded-control bg-gif-subtle px-2.5 py-1 text-[11px] font-extrabold text-gif">
                 <ScanLine className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{state.selection?.kind === 'object' ? `${state.selection.label} · ${state.selection.objectType}` : '영역 선택'}</span>
+                <span className="truncate">{isLayerMode ? `${state.project?.editor.selectedNodeIds.length ?? 0}개 레이어 선택` : state.selection?.kind === 'object' ? `${state.selection.label} · ${state.selection.objectType}` : '영역 선택'}</span>
               </span>
             </div>
             <div className="flex min-w-0 items-center justify-between gap-2 px-4 py-3">
@@ -874,6 +1421,11 @@ export function GifStudioTab() {
                   intensity={intensity}
                   accentColor={accentColor}
                   direction={direction}
+                  scene={state.project?.scene}
+                  clips={state.project?.clips}
+                  timeMs={currentTimeMs}
+                  runtimeAssets={runtimeSceneAssetsRef.current}
+                  useScene={isLayerMode}
                 />
               </section>
             </div>
@@ -889,7 +1441,24 @@ export function GifStudioTab() {
             </section>
           )}
 
-          <GifPlaybackControls
+          {isLayerMode && state.project ? (
+            <MotionTimeline
+              clips={state.project.clips}
+              selectedClipId={state.project.editor.selectedClipId}
+              durationMs={state.project.playback.durationMs}
+              currentTimeMs={currentTimeMs}
+              isPlaying={isPlaying}
+              prefersReducedMotion={prefersReducedMotion}
+              onSelectClip={clipId => handleSelectClip(clipId)}
+              onUpdateClip={handleUpdateClip}
+              onDurationChange={handleTimelineDurationChange}
+              onScrub={timeMs => { setIsPlaying(false); seekTo(timeMs); }}
+              onTogglePlayback={() => setIsPlaying(playing => !playing)}
+              onRestart={resetPlayback}
+              onEditGestureStart={beginEditGesture}
+              onEditGestureEnd={finishEditGesture}
+            />
+          ) : <GifPlaybackControls
             currentTimeMs={currentTimeMs}
             durationMs={durationMs}
             intensity={intensity}
@@ -909,36 +1478,63 @@ export function GifStudioTab() {
             onIntensityChange={nextIntensity => updateEditSnapshot({ intensity: Math.max(0, Math.min(1, nextIntensity)) })}
             onAccentColorChange={nextAccentColor => updateEditSnapshot({ accentColor: nextAccentColor })}
             onDirectionChange={nextDirection => updateEditSnapshot({ direction: nextDirection })}
-            onLoopCountChange={nextLoopCount => updateEditSnapshot({ loopCount: Math.max(0, Math.min(3, nextLoopCount)) })}
+            onLoopCountChange={nextLoopCount => handleOutputSettingsChange({ ...outputSettings, loopCount: Math.max(0, Math.min(3, nextLoopCount)) })}
             onEditGestureStart={beginEditGesture}
             onEditGestureEnd={finishEditGesture}
-          />
+          />}
         </div>
 
-        <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-panel-translucent shadow-panel" aria-label="GIF 프리셋 및 내보내기">
-          <GifPresetPanel value={presetId} disabled={!hasSelection} targetContext={targetContext} onChange={handlePresetChange} />
+        <aside className="flex min-h-0 min-w-0 flex-col overflow-y-auto overscroll-contain rounded-panel border border-border bg-panel-translucent shadow-panel" aria-label="GIF 프리셋 및 내보내기">
+          {isLayerMode && state.project ? (
+            <LayerMotionPanel
+              clips={state.project.clips}
+              selectedNodeIds={state.project.editor.selectedNodeIds}
+              selectedClipId={state.project.editor.selectedClipId}
+              preparedEffectId={preparedEffectId}
+              onSelectClip={handleSelectClip}
+              onAddEffect={handleAddLayerEffect}
+              onDeleteClip={handleDeleteClip}
+              onDuplicateClip={handleDuplicateClip}
+              onUpdateClip={handleUpdateSelectedClip}
+              onUpdateParams={handleUpdateSelectedClipParams}
+              onEditGestureStart={beginEditGesture}
+              onEditGestureEnd={finishEditGesture}
+            />
+          ) : <GifPresetPanel value={presetId} disabled={!hasSelection} targetContext={targetContext} onChange={handlePresetChange} />}
 
-          <section className="sticky bottom-0 z-10 shrink-0 border-t border-border bg-panel p-panel" aria-labelledby="gif-export-heading">
-            <h3 id="gif-export-heading" className="text-sm font-extrabold text-primary">웹 GIF 내보내기</h3>
+          <section className="shrink-0 border-t border-border bg-panel p-panel" aria-labelledby="gif-export-heading">
+            <GifOutputSettingsPanel settings={outputSettings} estimate={outputEstimate} maxWidth={GIF_EXPORT_WIDTH} onChange={handleOutputSettingsChange} />
+            <h3 id="gif-export-heading" className="mt-4 text-sm font-extrabold text-primary">웹 GIF 내보내기</h3>
             <p className="mt-0.5 text-[11px] font-semibold text-muted">
-              12 FPS · 최대 60프레임 · 860px 이하 · {loopCount === 0 ? '무한 반복' : `${loopCount}회 반복`}
+              {outputSettings.fps} FPS · 최대 60프레임 · {outputSettings.width}px · {outputSettings.loopCount === 0 ? '무한 반복' : `${outputSettings.loopCount}회 반복`}
             </p>
-            <Button
-            className="mt-3 w-full"
-            onClick={() => void handleExportGif()}
-            disabled={!canPreview}
-            loading={isExporting}
-            loadingLabel="GIF 만드는 중"
-            startIcon={<Download className="h-4 w-4" />}
-          >
-              GIF 다운로드
-            </Button>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Button variant="outline" size="sm" disabled={isExporting} onClick={() => void handleExportPngFrame(0, 'start')}>시작 프레임 PNG</Button>
+              <Button variant="outline" size="sm" disabled={isExporting} onClick={() => void handleExportPngFrame(lastGifFrameTimeMs(durationMs, outputEstimate.frameCount), 'end')}>마지막 프레임 PNG</Button>
+            </div>
+            <div className="mt-3 flex gap-2">
+              <Button
+                className="min-w-0 flex-1"
+                onClick={() => void handleExportGif()}
+                disabled={!canPreview || outputEstimate.violations.length > 0 || isExporting}
+                loading={isExporting}
+                loadingLabel="GIF 만드는 중"
+                startIcon={<Download className="h-4 w-4" />}
+              >
+                GIF 다운로드
+              </Button>
+              {canCancelExport && (
+                <Button variant="outline" onClick={cancelExport} aria-label="디자인 GIF 내보내기 취소" startIcon={<X className="h-4 w-4" />}>
+                  취소
+                </Button>
+              )}
+            </div>
 
             {exportStatus.kind !== 'idle' && exportStatus.kind !== 'error' && (
-              <div className="mt-3" role="status" aria-live="polite">
-                <div className="h-1.5 overflow-hidden rounded-full bg-subtle" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={exportStatus.progress}>
-                  <div className="h-full rounded-full bg-gif transition-[width]" style={{ width: `${exportStatus.progress}%` }} />
-                </div>
+              <div className="mt-3" role="status" aria-live="polite" aria-atomic="true">
+                {isExporting && <div className="h-1.5 overflow-hidden rounded-full bg-subtle" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={exportStatus.progress}>
+                  <div className="h-full rounded-full bg-gif transition-[width] motion-reduce:transition-none" style={{ width: `${exportStatus.progress}%` }} />
+                </div>}
                 <p className={`mt-2 text-xs font-bold ${exportStatus.kind === 'success' ? 'text-success' : 'text-secondary'}`}>{exportStatus.message}</p>
               </div>
             )}
@@ -949,5 +1545,84 @@ export function GifStudioTab() {
         </aside>
       </StudioGrid>
     </section>
+  );
+}
+
+type GifStudioMode = 'design' | 'video' | null;
+
+export type GifStudioTabProps = {
+  initialWork?: GifWorkHandoff | null;
+  onWorkflowComplete?: GifWorkflowCompleteHandler;
+};
+
+export function GifStudioTab({ initialWork = null, onWorkflowComplete }: GifStudioTabProps) {
+  const [mode, setMode] = useState<GifStudioMode>(null);
+  const [pendingInitialWork, setPendingInitialWork] = useState<GifWorkHandoff | null>(null);
+  const receivedRequestRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!initialWork || receivedRequestRef.current === initialWork.requestId) return;
+    receivedRequestRef.current = initialWork.requestId;
+    setPendingInitialWork(initialWork);
+    setMode(initialWork.mode);
+  }, [initialWork]);
+
+  const acceptInitialWork = useCallback((requestId: string) => {
+    setPendingInitialWork(current => current?.requestId === requestId ? null : current);
+  }, []);
+
+  return (
+    <div className="flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden">
+      {!mode && (
+        <section className="min-h-0 w-full flex-1 overflow-y-auto" aria-labelledby="gif-mode-heading">
+          <div className="mx-auto w-full max-w-[960px] px-6 py-8 md:px-8">
+            <div className="flex items-center gap-3">
+              <Film className="size-6 text-gif" aria-hidden="true" />
+              <div>
+                <h2 id="gif-mode-heading" className="text-xl font-extrabold tracking-tight text-primary">GIF 생성</h2>
+                <p className="mt-1 text-sm font-medium text-secondary">작업할 원본에 맞는 방식을 선택하세요. 모드를 오가도 현재 편집 상태는 유지됩니다.</p>
+              </div>
+            </div>
+            <div className="mt-7 grid gap-4 md:grid-cols-2" role="list">
+              <button
+                type="button"
+                role="listitem"
+                onClick={() => setMode('design')}
+                className="group min-h-[220px] rounded-panel border border-border bg-panel p-6 text-left shadow-panel transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:border-gif hover:shadow-floating focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus motion-reduce:transform-none motion-reduce:transition-none"
+              >
+                <Sparkles className="size-8 text-gif" aria-hidden="true" />
+                <h3 className="mt-5 text-lg font-extrabold text-primary">디자인 모션</h3>
+                <p className="mt-2 text-sm font-medium leading-6 text-secondary">PSD·SVG·HTML 레이어와 선택 영역에 글자 점멸, 빛 스윕, 카운트 효과를 적용합니다.</p>
+                <span className="mt-5 inline-flex items-center text-xs font-extrabold text-gif">디자인 파일로 시작</span>
+              </button>
+              <button
+                type="button"
+                role="listitem"
+                onClick={() => setMode('video')}
+                className="group min-h-[220px] rounded-panel border border-border bg-panel p-6 text-left shadow-panel transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:border-gif hover:shadow-floating focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus motion-reduce:transform-none motion-reduce:transition-none"
+              >
+                <Scissors className="size-8 text-gif" aria-hidden="true" />
+                <h3 className="mt-5 text-lg font-extrabold text-primary">영상 잘라 GIF</h3>
+                <p className="mt-2 text-sm font-medium leading-6 text-secondary">영상의 구간과 화면을 정밀하게 자르고 속도·역재생·왕복 효과를 더해 GIF로 내보냅니다.</p>
+                <span className="mt-5 inline-flex items-center text-xs font-extrabold text-gif">영상 파일로 시작</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <div className={mode === 'design' ? 'flex min-h-0 min-w-0 w-full flex-1 flex-col' : 'hidden'}>
+        <nav className="mb-3 flex shrink-0 items-center gap-1 rounded-control border border-border bg-panel p-1 shadow-panel" aria-label="GIF 생성 모드">
+          <button type="button" aria-current="page" className="inline-flex h-control-sm items-center gap-1.5 rounded-control bg-action px-3 text-xs font-bold text-on-action focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"><Sparkles className="size-3.5" aria-hidden="true" />디자인 모션</button>
+          <button type="button" onClick={() => setMode('video')} className="inline-flex h-control-sm items-center gap-1.5 rounded-control px-3 text-xs font-bold text-secondary hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"><Scissors className="size-3.5" aria-hidden="true" />영상 잘라 GIF</button>
+          <button type="button" onClick={() => setMode(null)} className="ml-auto h-control-sm rounded-control px-3 text-xs font-bold text-muted hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">모드 선택</button>
+        </nav>
+        <DesignMotionWorkspace active={mode === 'design'} initialWork={pendingInitialWork} onInitialWorkAccepted={acceptInitialWork} onWorkflowComplete={onWorkflowComplete} />
+      </div>
+
+      <div className={mode === 'video' ? 'flex min-h-0 min-w-0 w-full flex-1 flex-col' : 'hidden'}>
+        <VideoGifWorkspace active={mode === 'video'} onBack={() => setMode(null)} initialWork={pendingInitialWork} onInitialWorkAccepted={acceptInitialWork} onWorkflowComplete={onWorkflowComplete} />
+      </div>
+    </div>
   );
 }

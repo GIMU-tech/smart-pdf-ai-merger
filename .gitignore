@@ -10,3 +10,19 @@ release/
 bin/gs/
 bin/mutool.exe
 temp_uploads/
+codex_bridge/preflight/requests/
+codex_bridge/preflight/jobs/
+codex_bridge/preflight/responses/
+codex_bridge/preflight/logs/
+codex_bridge/reference-organizer/requests/
+codex_bridge/reference-organizer/jobs/
+codex_bridge/reference-organizer/responses/
+codex_bridge/reference-organizer/logs/
+
+# home-pc migration: transient/cache
+.chatgpt2codex/
+.codex-remote-attachments/
+codex_bridge/*/jobs/
+codex_bridge/*/requests/
+codex_bridge/*/responses/
+codex_bridge/*/logs/

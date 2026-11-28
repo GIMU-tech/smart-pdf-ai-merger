@@ -1,0 +1,297 @@
+{
+  "schemaVersion": 1,
+  "packageId": "comparison_package_66c29469523c7fdd",
+  "beforeFileName": "print-before.pdf",
+  "afterFileName": "print-after.pdf",
+  "pageCountBefore": 2,
+  "pageCountAfter": 2,
+  "renderDpi": 120,
+  "jpegQuality": 0.72,
+  "beforePdfBytes": 0,
+  "afterPdfBytes": 0,
+  "beforeImageBytes": 319556,
+  "afterImageBytes": 320568,
+  "evidenceBytes": 23776,
+  "detailImageBytes": 2479217,
+  "detailImageCount": 28,
+  "detailRegions": [
+    {
+      "id": "detail_visual_8f5be1555452abd9",
+      "page": 1,
+      "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+      "bbox": {
+        "x": 0.02683333333333332,
+        "y": 0.5308766716196137,
+        "width": 0.34883333333333333,
+        "height": 0.28
+      }
+    },
+    {
+      "id": "detail_visual_cbc08dccacb0b490",
+      "page": 1,
+      "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+      "bbox": {
+        "x": 0.16333333333333333,
+        "y": 0,
+        "width": 0.15166666666666667,
+        "height": 0.28
+      }
+    },
+    {
+      "id": "detail_visual_13ee0aa5519fdef9",
+      "page": 1,
+      "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+      "bbox": {
+        "x": 0.1875,
+        "y": 0.4632689450222882,
+        "width": 0.36,
+        "height": 0.28
+      }
+    },
+    {
+      "id": "detail_visual_700ac4ba80c9493e",
+      "page": 1,
+      "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+      "bbox": {
+        "x": 0.12133333333333333,
+        "y": 0.4212481426448737,
+        "width": 0.21233333333333335,
+        "height": 0.20802377414561665
+      }
+    },
+    {
+      "id": "detail_visual_67bae3471c82d63b",
+      "page": 1,
+      "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+      "bbox": {
+        "x": 0.45875000000000005,
+        "y": 0.31765230312035664,
+        "width": 0.08,
+        "height": 0.28
+      }
+    },
+    {
+      "id": "detail_text_mismatch_cfb218df378f7f63",
+      "page": 1,
+      "label": "문자 불일치 후보: 645X35X → 645>40>",
+      "bbox": {
+        "x": 0.041918897943344954,
+        "y": 0.058731943603494506,
+        "width": 0.2410069848661234,
+        "height": 0.12455669924746994
+      }
+    },
+    {
+      "id": "detail_text_mismatch_1ed576880f23834c",
+      "page": 1,
+      "label": "문자 불일치 후보: )600(C00. → )612(C00.",
+      "bbox": {
+        "x": 0.1187427240977881,
+        "y": 0,
+        "width": 0.27745440434613894,
+        "height": 0.17161145229651414
+      }
+    },
+    {
+      "id": "detail_text_33ff8a327987c526",
+      "page": 1,
+      "label": "원본 문자: 5X 35 x 455mm QUANTITY 1PCS",
+      "bbox": {
+        "x": 0.849430539386884,
+        "y": 0.3133777354900095,
+        "width": 0.08,
+        "height": 0.28
+      }
+    },
+    {
+      "id": "detail_text_85427394f3f71a18",
+      "page": 1,
+      "label": "원본 문자: ㄴ10210600 刑丕凸鸿 2026.03",
+      "bbox": {
+        "x": 0.3836602638727202,
+        "y": 0.3293019634979673,
+        "width": 0.12,
+        "height": 0.08
+      }
+    },
+    {
+      "id": "detail_text_3d1d3a640a37cbc0",
+      "page": 1,
+      "label": "원본 문자: 600 저요 AF",
+      "bbox": {
+        "x": 0.47206053550640287,
+        "y": 0.44299801055272037,
+        "width": 0.20935195964299572,
+        "height": 0.1041432402041346
+      }
+    },
+    {
+      "id": "detail_text_28a6ab701bb46ff4",
+      "page": 1,
+      "label": "원본 문자: 35",
+      "bbox": {
+        "x": 0,
+        "y": 0.6728327999308018,
+        "width": 0.08,
+        "height": 0.16
+      }
+    },
+    {
+      "id": "detail_text_42a5c94529b38f59",
+      "page": 1,
+      "label": "원본 문자: Model No. 0004",
+      "bbox": {
+        "x": 0.4879608071400854,
+        "y": 0.5053680477467347,
+        "width": 0.15499611951882034,
+        "height": 0.08
+      }
+    },
+    {
+      "id": "detail_text_87f3dfd5200729b9",
+      "page": 1,
+      "label": "원본 문자: NW 19 | GW kg",
+      "bbox": {
+        "x": 0.8492607683352735,
+        "y": 0.49255773721996365,
+        "width": 0.08,
+        "height": 0.28
+      }
+    },
+    {
+      "id": "detail_text_3d3eaaeaab492046",
+      "page": 1,
+      "label": "원본 문자: 35",
+      "bbox": {
+        "x": 0,
+        "y": 0.17222731597612662,
+        "width": 0.08,
+        "height": 0.16
+      }
+    }
+  ],
+  "visualDiffRegionCount": 6,
+  "visualChangedPages": [
+    1
+  ],
+  "modelRouting": {
+    "initialModel": "gpt-5.6-sol",
+    "reasoningEffort": "high",
+    "reasons": [
+      "ocr-used",
+      "protected-text-change"
+    ],
+    "mustExplainRegions": [
+      {
+        "id": "detail_visual_8f5be1555452abd9",
+        "page": 1,
+        "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+        "bbox": {
+          "x": 0.02683333333333332,
+          "y": 0.5308766716196137,
+          "width": 0.34883333333333333,
+          "height": 0.28
+        },
+        "kind": "visual-diff"
+      },
+      {
+        "id": "detail_visual_cbc08dccacb0b490",
+        "page": 1,
+        "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+        "bbox": {
+          "x": 0.16333333333333333,
+          "y": 0,
+          "width": 0.15166666666666667,
+          "height": 0.28
+        },
+        "kind": "visual-diff"
+      },
+      {
+        "id": "detail_visual_13ee0aa5519fdef9",
+        "page": 1,
+        "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+        "bbox": {
+          "x": 0.1875,
+          "y": 0.4632689450222882,
+          "width": 0.36,
+          "height": 0.28
+        },
+        "kind": "visual-diff"
+      },
+      {
+        "id": "detail_visual_700ac4ba80c9493e",
+        "page": 1,
+        "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+        "bbox": {
+          "x": 0.12133333333333333,
+          "y": 0.4212481426448737,
+          "width": 0.21233333333333335,
+          "height": 0.20802377414561665
+        },
+        "kind": "visual-diff"
+      },
+      {
+        "id": "detail_visual_67bae3471c82d63b",
+        "page": 1,
+        "label": "픽셀 변화 후보: 시각 변화 후보 · 0.483% changed",
+        "bbox": {
+          "x": 0.45875000000000005,
+          "y": 0.31765230312035664,
+          "width": 0.08,
+          "height": 0.28
+        },
+        "kind": "visual-diff"
+      },
+      {
+        "id": "detail_text_mismatch_cfb218df378f7f63",
+        "page": 1,
+        "label": "문자 불일치 후보: 645X35X → 645>40>",
+        "bbox": {
+          "x": 0.041918897943344954,
+          "y": 0.058731943603494506,
+          "width": 0.2410069848661234,
+          "height": 0.12455669924746994
+        },
+        "kind": "text-mismatch"
+      },
+      {
+        "id": "detail_text_mismatch_1ed576880f23834c",
+        "page": 1,
+        "label": "문자 불일치 후보: )600(C00. → )612(C00.",
+        "bbox": {
+          "x": 0.1187427240977881,
+          "y": 0,
+          "width": 0.27745440434613894,
+          "height": 0.17161145229651414
+        },
+        "kind": "text-mismatch"
+      }
+    ]
+  },
+  "combinedBytes": 3143117,
+  "localHintCount": 0,
+  "pageAlignments": [
+    {
+      "page": 1,
+      "applied": false,
+      "offsetX": 0,
+      "offsetY": 0,
+      "matchedAnchors": 18,
+      "inlierAnchors": 18,
+      "confidence": 1,
+      "method": "text-anchors",
+      "reason": "no-translation"
+    },
+    {
+      "page": 2,
+      "applied": true,
+      "offsetX": -0.0140625,
+      "offsetY": 0,
+      "matchedAnchors": 0,
+      "inlierAnchors": 0,
+      "confidence": 0.97,
+      "method": "image-projection",
+      "reason": "translation-detected"
+    }
+  ]
+}

@@ -2,7 +2,7 @@ import type { HtmlCollectorOptions, ResizeOptions, SplitOptions, StitchOptions }
 
 export type ImageProcessOperation = 'resize' | 'stitch' | 'split' | 'html';
 
-type ImageProcessOptions = ResizeOptions | StitchOptions | SplitOptions | HtmlCollectorOptions;
+export type ImageProcessOptions = ResizeOptions | StitchOptions | SplitOptions | HtmlCollectorOptions;
 
 export type ImageProcessFile = {
   path: string;
@@ -39,7 +39,7 @@ type ElectronImageProcessRequest = {
   allowFileUrls?: boolean;
 };
 
-type HtmlInput = {
+export type HtmlInput = {
   htmlText?: string;
   htmlFile?: File | null;
 };
@@ -66,6 +66,9 @@ export function isElectronImageProcessingAvailable() {
 }
 
 function apiBaseUrl() {
+  if (window.electronAPI?.isElectron?.() || window.location.protocol === 'file:') {
+    return 'http://localhost:8080';
+  }
   const host = window.location.hostname;
   if (host === 'localhost' || host === '127.0.0.1') {
     return 'http://localhost:8080';
@@ -137,7 +140,13 @@ async function runElectronImageProcess(operation: ImageProcessOperation, files: 
   };
 }
 
-async function runWebImageProcess(operation: ImageProcessOperation, files: File[], options: ImageProcessOptions, htmlInput: HtmlInput = {}) {
+async function runWebImageProcess(
+  operation: ImageProcessOperation,
+  files: File[],
+  options: ImageProcessOptions,
+  htmlInput: HtmlInput = {},
+  signal?: AbortSignal,
+) {
   if (operation !== 'html' && files.length === 0) {
     throw new Error('이미지 파일을 추가해주세요.');
   }
@@ -162,6 +171,7 @@ async function runWebImageProcess(operation: ImageProcessOperation, files: File[
   const response = await fetch(`${apiBaseUrl()}/image-process`, {
     method: 'POST',
     body: formData,
+    signal,
   });
 
   if (!response.ok) {
@@ -196,4 +206,19 @@ export async function runImageProcess(operation: ImageProcessOperation, files: F
   }
 
   return runWebImageProcess(operation, files, options, htmlInput);
+}
+
+/**
+ * Workflow execution must return in-memory artifacts without opening an Electron
+ * save-directory dialog. The existing web endpoint already has that contract,
+ * so Electron workflows intentionally use it as well.
+ */
+export function runImageProcessInMemory(
+  operation: ImageProcessOperation,
+  files: File[],
+  options: ImageProcessOptions,
+  htmlInput: HtmlInput = {},
+  signal?: AbortSignal,
+): Promise<ImageProcessResult & { mode: 'web' }> {
+  return runWebImageProcess(operation, files, options, htmlInput, signal);
 }

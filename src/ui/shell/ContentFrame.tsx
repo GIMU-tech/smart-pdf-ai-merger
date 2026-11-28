@@ -10,8 +10,8 @@ type ContentFrameProps = ComponentPropsWithoutRef<'main'> & {
 
 const modeClassNames: Record<LayoutMode, string> = {
   home: 'h-dvh bg-app p-0',
-  form: 'mx-auto w-full max-w-[920px] gap-5 px-6 py-8 md:px-8',
-  studio: 'h-[calc(100dvh-var(--header-height))] overflow-hidden bg-app p-4',
+  form: 'mx-auto w-full max-w-[1040px] gap-5 px-8 py-9 lg:px-10',
+  studio: 'h-dvh overflow-hidden bg-app p-4',
 };
 
 export function ContentFrame({ mode, edgeToEdge = false, className, children, ...props }: ContentFrameProps) {

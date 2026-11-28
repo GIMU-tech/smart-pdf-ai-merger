@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "jobId": "compare_02775a0b65ae4e869791fb1db4fcffc8",
+  "jobDir": "jobs/compare_02775a0b65ae4e869791fb1db4fcffc8",
+  "model": "gpt-5.6-sol",
+  "reasoningEffort": "high",
+  "beforePageImages": [
+    "before-page-0001.jpg",
+    "before-page-0002.jpg"
+  ],
+  "afterPageImages": [
+    "after-page-0001.jpg",
+    "after-page-0002.jpg"
+  ],
+  "detailImages": [
+    "print-detail-0001.png",
+    "print-detail-0002.png",
+    "print-detail-0003.png",
+    "print-detail-0004.png",
+    "print-detail-0005.png",
+    "print-detail-0006.png",
+    "print-detail-0007.png",
+    "print-detail-0008.png",
+    "print-detail-0009.png",
+    "print-detail-0010.png",
+    "print-detail-0011.png",
+    "print-detail-0012.png",
+    "print-detail-0013.png",
+    "print-detail-0014.png",
+    "print-detail-0015.png",
+    "print-detail-0016.png",
+    "print-detail-0017.png",
+    "print-detail-0018.png",
+    "print-detail-0019.png",
+    "print-detail-0020.png",
+    "print-detail-0021.png",
+    "print-detail-0022.png",
+    "print-detail-0023.png",
+    "print-detail-0024.png",
+    "print-detail-0025.png",
+    "print-detail-0026.png",
+    "print-detail-0027.png",
+    "print-detail-0028.png"
+  ],
+  "createdAt": "2026-08-20T05:40:35.392Z"
+}

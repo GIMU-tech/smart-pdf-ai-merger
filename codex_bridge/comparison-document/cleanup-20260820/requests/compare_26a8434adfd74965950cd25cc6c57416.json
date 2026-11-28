@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "jobId": "compare_26a8434adfd74965950cd25cc6c57416",
+  "jobDir": "jobs/compare_26a8434adfd74965950cd25cc6c57416",
+  "model": "gpt-5.6-luna",
+  "reasoningEffort": "high",
+  "beforePageImages": [
+    "before-page-0001.jpg"
+  ],
+  "afterPageImages": [
+    "after-page-0001.jpg"
+  ],
+  "detailImages": [
+    "print-detail-0001.png",
+    "print-detail-0002.png"
+  ],
+  "createdAt": "2026-08-20T05:34:08.979Z"
+}

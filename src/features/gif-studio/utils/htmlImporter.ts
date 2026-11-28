@@ -1,5 +1,7 @@
 import DOMPurify from 'dompurify';
-import type { HtmlSource } from '../model/types';
+import { buildRuntimeScene, runtimeAssetId, type RuntimeSceneElementDescriptor } from '../model/sceneBuilder';
+import type { HtmlSource, Rect, SceneGraph } from '../model/types';
+import { RuntimeSceneAssetStore } from '../render/runtimeSceneAssetStore';
 import { hasHtmlExtension } from './fileType';
 
 export const MAX_HTML_BYTES = 2 * 1024 * 1024;
@@ -43,6 +45,9 @@ body{min-height:1px!important}
 export interface SanitizedHtmlImport {
   renderBlob: Blob;
   source: HtmlSource;
+  scene: SceneGraph;
+  runtimeAssets: RuntimeSceneAssetStore;
+  warnings: string[];
 }
 
 function htmlError(message: string) {
@@ -214,7 +219,46 @@ async function measureSrcdoc(srcdoc: string) {
       frameDocument.body?.offsetHeight ?? 0,
       1,
     );
-    return validateHtmlCanvasGeometry(DEFAULT_HTML_CANVAS_WIDTH, height);
+    const geometry = validateHtmlCanvasGeometry(DEFAULT_HTML_CANVAS_WIDTH, height);
+    const elements = [...frameDocument.querySelectorAll('[data-gif-node-id]')].map((element, index) => {
+      const bounds = element.getBoundingClientRect();
+      const parent = element.parentElement?.closest('[data-gif-node-id]');
+      const style = iframe.contentWindow?.getComputedStyle(element);
+      const isLeaf = !element.querySelector('[data-gif-node-id]');
+      const textContent = isLeaf ? element.textContent?.replace(/\s+/g, ' ').trim() ?? '' : '';
+      const textAlign = (style?.textAlign === 'right' || style?.textAlign === 'center' ? style.textAlign : 'left') as 'left' | 'center' | 'right';
+      const fontStyle = (style?.fontStyle === 'italic' || style?.fontStyle === 'oblique' ? style.fontStyle : 'normal') as 'normal' | 'italic' | 'oblique';
+      const rect: Rect | null = bounds.width > 0 && bounds.height > 0
+        ? {
+            x: Math.max(0, bounds.left),
+            y: Math.max(0, bounds.top),
+            width: Math.min(geometry.width, bounds.right) - Math.max(0, bounds.left),
+            height: Math.min(geometry.height, bounds.bottom) - Math.max(0, bounds.top),
+          }
+        : null;
+      return {
+        id: element.getAttribute('data-gif-node-id')!,
+        parentId: parent?.getAttribute('data-gif-node-id') ?? null,
+        label: element.getAttribute('data-gif-node-label') ?? element.localName,
+        bounds: rect && rect.width > 0 && rect.height > 0 ? rect : null,
+        visible: style?.display !== 'none' && style?.visibility !== 'hidden' && Number(style?.opacity ?? 1) > 0,
+        zIndex: index,
+        isLeaf,
+        text: textContent && style ? {
+          content: textContent,
+          renderSpec: {
+            fontFamily: style.fontFamily || 'sans-serif',
+            fontSize: Math.max(1, Number.parseFloat(style.fontSize) || 16),
+            fontWeight: style.fontWeight || '400',
+            fontStyle,
+            color: style.color || '#000000',
+            textAlign,
+            textBaseline: 'top' as const,
+          },
+        } : undefined,
+      };
+    });
+    return { ...geometry, elements };
   } finally {
     iframe.remove();
   }
@@ -245,6 +289,23 @@ function createForeignObjectSvg(document: Document, safeCss: string, width: numb
     throw htmlError('foreignObject 렌더 소스가 올바른 SVG가 아닙니다.');
   }
   return markup;
+}
+
+function createIsolatedHtmlSnapshot(
+  document: Document,
+  safeCss: string,
+  width: number,
+  height: number,
+  targetId: string,
+) {
+  const isolated = document.cloneNode(true) as Document;
+  isolated.querySelectorAll('[data-gif-node-id]').forEach(element => {
+    if (!element.querySelector('[data-gif-node-id]') && element.getAttribute('data-gif-node-id') !== targetId) {
+      const current = element.getAttribute('style') ?? '';
+      element.setAttribute('style', `${current};visibility:hidden!important`);
+    }
+  });
+  return createForeignObjectSvg(isolated, safeCss, width, height);
 }
 
 async function verifyForeignObjectRender(blob: Blob) {
@@ -302,6 +363,48 @@ export async function sanitizeHtmlFile(file: File): Promise<SanitizedHtmlImport>
   const svgMarkup = createForeignObjectSvg(renderDocument, safeCss, geometry.width, geometry.height);
   const renderBlob = new Blob([svgMarkup], { type: 'image/svg+xml' });
   await verifyForeignObjectRender(renderBlob);
+  const runtimeAssets = new RuntimeSceneAssetStore();
+  const descriptors: RuntimeSceneElementDescriptor[] = geometry.elements.map(element => ({
+    id: element.id,
+    parentId: element.parentId,
+    label: element.label,
+    bounds: element.bounds,
+    visible: element.visible,
+    zIndex: element.zIndex,
+    hasAsset: element.isLeaf && element.bounds !== null,
+    text: element.text,
+  }));
+  const scene = buildRuntimeScene('html', descriptors);
+  const fullAssetId = 'asset:html-composite-fallback';
+  scene.assets.push({
+    id: fullAssetId,
+    source: {
+      kind: 'runtime', format: 'html', role: 'composite',
+      bounds: { x: 0, y: 0, width: geometry.width, height: geometry.height },
+      label: 'HTML 래스터 폴백', fallback: true,
+    },
+  });
+  runtimeAssets.registerBlob(fullAssetId, renderBlob, geometry.width, geometry.height);
+  runtimeAssets.setSceneFallback(fullAssetId);
+  const sceneWarnings: string[] = ['HTML 장면은 CSS 쌓임 순서의 정확성을 위해 검증된 전체 래스터 폴백을 사용합니다. 요소 스냅샷은 런타임 자산으로 유지됩니다.'];
+  for (const element of geometry.elements) {
+    if (!element.isLeaf || !element.bounds) continue;
+    const cropId = `asset:${element.id}:crop-fallback`;
+    const cropOptions = { sourceRect: element.bounds };
+    runtimeAssets.registerBlob(cropId, renderBlob, element.bounds.width, element.bounds.height, cropOptions);
+    try {
+      const snapshotMarkup = createIsolatedHtmlSnapshot(renderDocument, safeCss, geometry.width, geometry.height, element.id);
+      runtimeAssets.registerBlob(runtimeAssetId(element.id), new Blob([snapshotMarkup], { type: 'image/svg+xml' }), element.bounds.width, element.bounds.height, {
+        sourceRect: element.bounds,
+        fallbackAssetId: cropId,
+      });
+    } catch {
+      runtimeAssets.registerBlob(runtimeAssetId(element.id), renderBlob, element.bounds.width, element.bounds.height, cropOptions);
+      const asset = scene.assets.find(candidate => candidate.id === runtimeAssetId(element.id));
+      if (asset?.source.kind === 'runtime') asset.source.fallback = true;
+      sceneWarnings.push(`${element.label}: 개별 HTML 스냅샷 생성에 실패하여 전체 래스터 영역 crop을 사용합니다.`);
+    }
+  }
 
   const securityReport = [
     risks.forbiddenTags > 0 ? `실행·입력 요소 ${risks.forbiddenTags}개 제거` : null,
@@ -313,6 +416,9 @@ export async function sanitizeHtmlFile(file: File): Promise<SanitizedHtmlImport>
 
   return {
     renderBlob,
+    scene,
+    runtimeAssets,
+    warnings: sceneWarnings,
     source: {
       id: crypto.randomUUID(),
       kind: 'html',

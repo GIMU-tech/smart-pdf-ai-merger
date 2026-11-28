@@ -10,14 +10,34 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../ui/layout/PageHeader';
+import {
+  CANVAS_MAX_ZOOM,
+  CANVAS_MIN_ZOOM,
+  CANVAS_ZOOM_STEP,
+  clampCanvasZoom,
+  useCanvasPanZoom,
+} from '../../ui/hooks/useCanvasPanZoom';
 import { Alert } from '../../ui/primitives/Alert';
 import { Button } from '../../ui/primitives/Button';
 import { EmptyState } from '../../ui/primitives/EmptyState';
 import { Panel, PanelContent } from '../../ui/primitives/Panel';
 import { NewWorkButton } from '../../ui/workflow/NewWorkButton';
+import { comparePdfs } from '../pdf/pdfProcessingClient';
+import {
+  reviewComparisonResults,
+  type CompareReportV2,
+} from './compareAiReview';
+import {
+  runWholeDocumentComparison,
+  type ComparisonAiFinding,
+  type ComparisonDocumentReviewResult,
+  type ComparisonHumanDisposition,
+} from './comparisonDocumentReview';
+import { ComparisonVisualReview } from './ComparisonVisualReview';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 type Diff = {
+  id?: string;
   type: string;
   rawIndex?: number;
   severity: string;
@@ -55,6 +75,10 @@ type ReviewItem = {
   diffTypeCounts?: Record<string, number>;
   suppressedCount?: number;
   primaryDiffIndex?: number | null;
+  relatedDiffIds?: string[];
+  aiDecisionId?: string;
+  aiSource?: 'deterministic' | 'ai';
+  requiresHumanReview?: boolean;
 };
 
 type PageResult = {
@@ -64,6 +88,16 @@ type PageResult = {
   pageSummary?: string;
   base64A: string;
   base64B: string;
+  normalization?: {
+    scaleX?: number;
+    scaleY?: number;
+    offsetX?: number;
+    offsetY?: number;
+    requestedDPI?: number;
+    effectiveDPI?: number;
+    contentBoxA?: unknown;
+    contentBoxB?: unknown;
+  } | null;
 };
 
 function getReviewDisplayBbox(item: ReviewItem, page?: PageResult | null) {
@@ -134,14 +168,13 @@ function overlayShortLabel(diff: Diff) {
 
 // ─── Smart Zoom Step Calculator ─────────────────────────────────────────────────
 function getZoomStep(current: number, direction: 'in' | 'out'): number {
-  if (current <= 100) return 10;
-  if (current <= 500) return 50;
-  if (current <= 2000) return 250;
-  return 500;
+  void current;
+  void direction;
+  return CANVAS_ZOOM_STEP;
 }
 
 function clampZoom(z: number): number {
-  return Math.max(10, Math.min(5000, z));
+  return clampCanvasZoom(z);
 }
 
 // ─── Inline Diff Rendering Helper ──────────────────────────────────────────────────
@@ -342,8 +375,52 @@ function DiffBox({ diff, scale, active, onHover, checked, overlayRole = 'after' 
   );
 }
 
-// ─── Single PDF Viewer Pane (supports crisp-edges 5000% zoom) ─────────────────
-function PdfPane({ imgSrc, diffs, label, activeDiff, checkedItems, onScroll, innerRef, zoom = 100, showDiffs = true, aspectRatio, overlayRole = 'after' }: {
+function AiFindingBoxes({ findings, activeId, role, dispositions = {} }: {
+  findings: readonly ComparisonAiFinding[];
+  activeId: string | null;
+  role: 'before' | 'after';
+  dispositions?: Record<string, ComparisonHumanDisposition>;
+}) {
+  return <>
+    {findings.map(finding => {
+      const bbox = role === 'before' ? finding.bboxBefore : finding.bboxAfter;
+      if (!bbox) return null;
+      const disposition = dispositions[finding.id];
+      const muted = disposition === 'ignore' || disposition === 'intended';
+      return (
+        <div
+          key={`${role}_${finding.id}`}
+          data-ai-finding={finding.id}
+          className={cn(
+            'pointer-events-none absolute z-30 rounded-sm border-2 shadow-sm transition-all',
+            finding.severity === 'critical' || finding.severity === 'high'
+              ? 'border-rose-500 bg-rose-500/10'
+              : finding.severity === 'medium'
+                ? 'border-amber-500 bg-amber-500/10'
+                : 'border-blue-400 bg-blue-400/10',
+            activeId === finding.id && 'ring-2 ring-blue-500 ring-offset-1',
+            muted && 'opacity-30',
+          )}
+          style={{
+            left: `${bbox.x * 100}%`,
+            top: `${bbox.y * 100}%`,
+            width: `${bbox.width * 100}%`,
+            height: `${bbox.height * 100}%`,
+          }}
+        >
+          {activeId === finding.id && (
+            <span className="absolute -top-5 left-0 rounded bg-gray-950 px-1.5 py-0.5 text-[8px] font-black text-white shadow">
+              AI {finding.severity.toUpperCase()}
+            </span>
+          )}
+        </div>
+      );
+    })}
+  </>;
+}
+
+// ─── Single PDF Viewer Pane (shared 40–400% canvas zoom) ──────────────────────
+function PdfPane({ imgSrc, diffs, label, activeDiff, checkedItems, onScroll, innerRef, zoom = 100, showDiffs = true, aspectRatio, overlayRole = 'after', viewportProps, dragging = false, aiFindings = [], activeAiFindingId = null, humanDispositions = {} }: {
   imgSrc: string; diffs: Diff[]; label: string; activeDiff: number | null;
   checkedItems: Record<string, boolean>; onScroll?: (e: React.UIEvent<HTMLDivElement>) => void;
   innerRef?: React.RefObject<HTMLDivElement | null>;
@@ -351,6 +428,11 @@ function PdfPane({ imgSrc, diffs, label, activeDiff, checkedItems, onScroll, inn
   showDiffs?: boolean;
   aspectRatio?: number;
   overlayRole?: 'before' | 'after';
+  viewportProps?: React.HTMLAttributes<HTMLDivElement>;
+  dragging?: boolean;
+  aiFindings?: readonly ComparisonAiFinding[];
+  activeAiFindingId?: string | null;
+  humanDispositions?: Record<string, ComparisonHumanDisposition>;
 }) {
   const imgRef = useRef<HTMLImageElement>(null);
   const [scale, setScale] = useState(1);
@@ -386,7 +468,8 @@ function PdfPane({ imgSrc, diffs, label, activeDiff, checkedItems, onScroll, inn
         <div
           ref={innerRef}
           onScroll={onScroll}
-          className="relative overflow-auto bg-gray-100 flex-1 scrollbar-thin p-3"
+          {...viewportProps}
+          className={cn('relative flex-1 overflow-auto bg-gray-100 p-3 scrollbar-thin', zoom > 100 && (dragging ? 'cursor-grabbing' : 'cursor-grab'))}
         >
           <div
             className="relative mx-auto bg-white shadow-sm"
@@ -408,7 +491,8 @@ function PdfPane({ imgSrc, diffs, label, activeDiff, checkedItems, onScroll, inn
       <div 
         ref={innerRef}
         onScroll={onScroll}
-        className="relative overflow-auto bg-gray-100 flex-1 scrollbar-thin"
+        {...viewportProps}
+        className={cn('relative flex-1 overflow-auto bg-gray-100 scrollbar-thin', zoom > 100 && (dragging ? 'cursor-grabbing' : 'cursor-grab'))}
       >
         <div className="relative h-auto mx-auto" style={{ width: `${zoom}%` }}>
           <img
@@ -431,9 +515,196 @@ function PdfPane({ imgSrc, diffs, label, activeDiff, checkedItems, onScroll, inn
               overlayRole={overlayRole}
             />
           ))}
+          <AiFindingBoxes
+            findings={aiFindings}
+            activeId={activeAiFindingId}
+            role={overlayRole}
+            dispositions={humanDispositions}
+          />
         </div>
       </div>
       )}
+    </div>
+  );
+}
+
+const AI_FINDING_CATEGORY_LABEL: Record<ComparisonAiFinding['category'], string> = {
+  identifier: '식별정보',
+  number: '수치/스펙',
+  copy: '문구',
+  warning: '주의/경고',
+  barcode: '바코드',
+  image: '이미지/로고',
+  dieline: '박스 도면',
+  geometry: '실제 크기/구조',
+  layout: '배치',
+  other: '기타',
+};
+
+const HUMAN_DISPOSITION_LABEL: Record<ComparisonHumanDisposition, string> = {
+  fix_required: '수정 필요',
+  intended: '정상 변경',
+  review: '확인 필요',
+  ignore: '무시',
+};
+
+function AiComparisonSidebar({
+  findings,
+  allFindingCount,
+  activeId,
+  dispositions,
+  completionRate,
+  result,
+  hideResolved,
+  onToggleHideResolved,
+  onSelect,
+  onDisposition,
+  onShowLocalHints,
+}: {
+  findings: readonly ComparisonAiFinding[];
+  allFindingCount: number;
+  activeId: string | null;
+  dispositions: Record<string, ComparisonHumanDisposition>;
+  completionRate: number;
+  result: ComparisonDocumentReviewResult;
+  hideResolved: boolean;
+  onToggleHideResolved: () => void;
+  onSelect: (finding: ComparisonAiFinding) => void;
+  onDisposition: (id: string, value: ComparisonHumanDisposition) => void;
+  onShowLocalHints: () => void;
+}) {
+  const totalTokens = result.usage?.totalTokens;
+  const packageMiB = result.packageSummary.combinedBytes / 1024 / 1024;
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex-shrink-0 border-b border-gray-200 bg-gray-50/80 px-3 py-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-widest text-violet-600">
+              <Sparkles className="h-3 w-3" /> AI 전체 비교
+            </div>
+            <p className="mt-1 truncate text-[10px] font-black text-gray-900">
+              {result.model || 'GPT'} · {result.reasoningEffort || 'medium'}
+            </p>
+            <p className="mt-0.5 text-[9px] font-semibold text-violet-600">
+              {result.routing.escalated
+                ? `LUNA → SOL 자동 재검수 · 1차 미해결 ${result.routing.unresolvedBeforeEscalation}건`
+                : result.routing.initialModel.includes('luna')
+                  ? 'LUNA high 자동 검수'
+                  : 'SOL high 정밀 자동 검수'}
+            </p>
+            <p className="mt-0.5 text-[9px] font-semibold text-gray-500">
+              {result.provider} · 패키지 {packageMiB.toFixed(1)} MiB
+              {typeof totalTokens === 'number' && totalTokens > 0
+                ? ` · ${Math.round(totalTokens).toLocaleString()} tokens${result.usage?.estimated ? ' 추정' : ''}`
+                : ''}
+            </p>
+          </div>
+          <div className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[9px] font-black text-violet-700">
+            검수율 {completionRate}%
+          </div>
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleHideResolved}
+            className={cn(
+              'rounded-lg border px-2 py-1 text-[9px] font-black transition-colors',
+              hideResolved
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50',
+            )}
+          >
+            {hideResolved ? '정상/무시 숨김' : '전체 판정 표시'}
+          </button>
+          <button
+            type="button"
+            onClick={onShowLocalHints}
+            className="rounded-lg border border-gray-200 bg-white px-2 py-1 text-[9px] font-black text-gray-600 hover:bg-gray-50"
+          >
+            로컬 힌트 보기
+          </button>
+        </div>
+        <p className="mt-2 text-[9px] font-semibold text-gray-500">
+          전체 AI 변경 {allFindingCount}건 · 현재 페이지 {findings.length}건
+        </p>
+      </div>
+
+      <div className="flex-1 space-y-2 overflow-y-auto bg-gray-50/50 p-2.5">
+        {findings.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-gray-200 bg-white px-3 py-10 text-center">
+            <CheckCircle2 className="h-7 w-7 text-emerald-500" />
+            <p className="text-[10px] font-black text-gray-800">현재 페이지에서 의미 있는 AI 변경을 찾지 못했습니다</p>
+            <p className="text-[9px] leading-4 text-gray-400">필요하면 로컬 힌트도 함께 확인할 수 있습니다.</p>
+          </div>
+        ) : findings.map(finding => {
+          const disposition = dispositions[finding.id];
+          return (
+            <div
+              key={finding.id}
+              onClick={() => onSelect(finding)}
+              className={cn(
+                'cursor-pointer rounded-xl border bg-white p-3 shadow-sm transition-all hover:border-gray-300 hover:shadow-md',
+                activeId === finding.id ? 'border-blue-300 ring-2 ring-blue-100' : 'border-gray-200',
+                (disposition === 'ignore' || disposition === 'intended') && 'opacity-60',
+              )}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className={cn(
+                      'rounded-full border px-1.5 py-0.5 text-[8px] font-black',
+                      finding.severity === 'critical' ? 'border-rose-200 bg-rose-50 text-rose-700'
+                        : finding.severity === 'high' ? 'border-orange-200 bg-orange-50 text-orange-700'
+                          : finding.severity === 'medium' ? 'border-amber-200 bg-amber-50 text-amber-700'
+                            : 'border-blue-200 bg-blue-50 text-blue-700',
+                    )}>
+                      {finding.severity.toUpperCase()}
+                    </span>
+                    <span className="text-[8px] font-bold text-gray-500">{AI_FINDING_CATEGORY_LABEL[finding.category]}</span>
+                    <span className="rounded-full border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[8px] font-bold text-violet-700">AI</span>
+                  </div>
+                  <p className="mt-1 text-[10.5px] font-black leading-snug text-gray-900">{finding.description}</p>
+                </div>
+                <span className="flex-shrink-0 font-mono text-[8px] font-bold text-gray-400">{Math.round(finding.confidence * 100)}%</span>
+              </div>
+
+              {(finding.beforeText || finding.afterText) && (
+                <div className="mt-2 grid gap-1 text-[9px] font-mono">
+                  {finding.beforeText && <div className="rounded border border-rose-100 bg-rose-50 px-2 py-1 text-rose-700">Before: {finding.beforeText}</div>}
+                  {finding.afterText && <div className="rounded border border-emerald-100 bg-emerald-50 px-2 py-1 text-emerald-700">After: {finding.afterText}</div>}
+                </div>
+              )}
+
+              <div className="mt-2 text-[8px] font-semibold text-gray-400">
+                AI 제안: {finding.suggestedDisposition === 'fix_required' ? '수정 필요 가능성' : finding.suggestedDisposition === 'likely_nuisance' ? '무의미한 편집 가능성' : '사람 확인 필요'}
+              </div>
+
+              <div className="mt-2 grid grid-cols-2 gap-1" onClick={event => event.stopPropagation()}>
+                {(['fix_required', 'intended', 'review', 'ignore'] as const).map(value => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={disposition === value}
+                    onClick={() => onDisposition(finding.id, value)}
+                    className={cn(
+                      'rounded-md border px-1.5 py-1 text-[8px] font-black transition-colors',
+                      disposition === value
+                        ? value === 'fix_required' ? 'border-rose-500 bg-rose-500 text-white'
+                          : value === 'intended' ? 'border-emerald-500 bg-emerald-500 text-white'
+                            : value === 'review' ? 'border-amber-500 bg-amber-500 text-white'
+                              : 'border-gray-600 bg-gray-700 text-white'
+                        : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100',
+                    )}
+                  >
+                    {HUMAN_DISPOSITION_LABEL[value]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -478,73 +749,56 @@ function PdfVisualLayer({ src, title, className, style, aspectRatio }: {
   );
 }
 
-async function splitPdfToSinglePageUrls(file: File): Promise<SinglePagePdfUrl[]> {
+async function splitPdfToSinglePageUrls(file: File, signal?: AbortSignal): Promise<SinglePagePdfUrl[]> {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('작업이 취소되었습니다.', 'AbortError');
   const bytes = await file.arrayBuffer();
+  if (signal?.aborted) throw signal.reason ?? new DOMException('작업이 취소되었습니다.', 'AbortError');
   const source = await PDFDocument.load(bytes, { ignoreEncryption: true });
   const urls: SinglePagePdfUrl[] = [];
 
-  for (let pageIndex = 0; pageIndex < source.getPageCount(); pageIndex++) {
-    const singlePageDoc = await PDFDocument.create();
-    const [page] = await singlePageDoc.copyPages(source, [pageIndex]);
-    const { width, height } = page.getSize();
-    singlePageDoc.addPage(page);
+  try {
+    for (let pageIndex = 0; pageIndex < source.getPageCount(); pageIndex++) {
+      if (signal?.aborted) throw signal.reason ?? new DOMException('작업이 취소되었습니다.', 'AbortError');
+      const singlePageDoc = await PDFDocument.create();
+      const [page] = await singlePageDoc.copyPages(source, [pageIndex]);
+      const { width, height } = page.getSize();
+      singlePageDoc.addPage(page);
 
-    const singlePageBytes = await singlePageDoc.save({ useObjectStreams: true });
-    const blob = new Blob([singlePageBytes], { type: 'application/pdf' });
-    urls.push({ url: URL.createObjectURL(blob), width, height });
+      const singlePageBytes = await singlePageDoc.save({ useObjectStreams: true });
+      const blob = new Blob([singlePageBytes], { type: 'application/pdf' });
+      urls.push({ url: URL.createObjectURL(blob), width, height });
+    }
+    return urls;
+  } catch (error) {
+    urls.forEach(item => URL.revokeObjectURL(item.url));
+    throw error;
   }
+}
 
-  return urls;
+async function validatePdfUpload(file: File): Promise<string | null> {
+  if (!file.name.toLowerCase().endsWith('.pdf')) return 'PDF 파일만 선택할 수 있습니다.';
+  if (file.size > 100 * 1024 * 1024) return 'PDF 비교는 파일당 100MB 이하만 지원합니다.';
+  const header = new TextDecoder('latin1').decode(await file.slice(0, 1024).arrayBuffer());
+  return header.includes('%PDF-') ? null : '올바른 PDF 파일이 아닙니다. 파일 내용을 확인해주세요.';
 }
 
 function ZoomControls({ zoom, setZoom }: { zoom: number; setZoom: React.Dispatch<React.SetStateAction<number>> }) {
-  const [editingZoom, setEditingZoom] = useState(false);
-  const [zoomInput, setZoomInput] = useState(String(zoom));
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!editingZoom) setZoomInput(String(zoom));
-  }, [zoom, editingZoom]);
-
-  const commitZoom = () => {
-    const val = parseInt(zoomInput, 10);
-    if (!isNaN(val)) setZoom(clampZoom(val));
-    setEditingZoom(false);
-  };
-
   return (
     <div className="flex items-center gap-1 bg-gray-100 rounded-xl p-1 border border-gray-200">
       <button
         onClick={() => setZoom(z => clampZoom(z - getZoomStep(z, 'out')))}
-        className="p-1.5 hover:bg-gray-200 rounded-lg text-gray-500 hover:text-gray-800 transition-all cursor-pointer"
+        disabled={zoom <= CANVAS_MIN_ZOOM}
+        className="p-1.5 hover:bg-gray-200 rounded-lg text-gray-500 hover:text-gray-800 transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-35"
+        title="축소"
       >
         <ZoomOut className="w-3.5 h-3.5" />
       </button>
-      {editingZoom ? (
-        <input
-          ref={inputRef}
-          type="number"
-          value={zoomInput}
-          onChange={e => setZoomInput(e.target.value)}
-          onBlur={commitZoom}
-          onKeyDown={e => { if (e.key === 'Enter') commitZoom(); if (e.key === 'Escape') setEditingZoom(false); }}
-          className="w-16 text-center text-[10px] font-mono font-bold bg-white border border-blue-300 rounded px-1 py-0.5 focus:outline-none focus:ring-1 focus:ring-blue-400"
-          min={10}
-          max={5000}
-          autoFocus
-        />
-      ) : (
-        <button
-          onClick={() => { setEditingZoom(true); setTimeout(() => inputRef.current?.select(), 50); }}
-          className="text-[10px] text-gray-700 w-14 text-center font-mono font-bold hover:bg-gray-200 rounded py-0.5 cursor-pointer transition-colors"
-          title="클릭하여 배율 직접 입력"
-        >
-          {zoom}%
-        </button>
-      )}
+      <button onClick={() => setZoom(100)} className="text-[10px] text-gray-700 w-14 text-center font-mono font-bold hover:bg-gray-200 rounded py-0.5 cursor-pointer transition-colors" title="100%로 초기화">{zoom}%</button>
       <button
         onClick={() => setZoom(z => clampZoom(z + getZoomStep(z, 'in')))}
-        className="p-1.5 hover:bg-gray-200 rounded-lg text-gray-500 hover:text-gray-800 transition-all cursor-pointer"
+        disabled={zoom >= CANVAS_MAX_ZOOM}
+        className="p-1.5 hover:bg-gray-200 rounded-lg text-gray-500 hover:text-gray-800 transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-35"
+        title="확대"
       >
         <ZoomIn className="w-3.5 h-3.5" />
       </button>
@@ -587,6 +841,16 @@ export function CompareTab({
   // NEW: Compare mode & precision
   const [compareMode, setCompareMode] = useState<CompareMode>('ai');
   const [precision, setPrecision] = useState(80);
+  const [aiReviewEnabled, setAiReviewEnabled] = useState(false);
+  const [showDeterministicResults, setShowDeterministicResults] = useState(false);
+  const [compareReport, setCompareReport] = useState<CompareReportV2<PageResult> | null>(null);
+  const [wholeDocumentAiEnabled, setWholeDocumentAiEnabled] = useState(true);
+  const [comparisonAiProvider, setComparisonAiProvider] = useState<'configured' | 'codex_bridge' | 'openai'>('codex_bridge');
+  const [wholeDocumentAiResult, setWholeDocumentAiResult] = useState<ComparisonDocumentReviewResult | null>(null);
+  const [wholeDocumentAiWarning, setWholeDocumentAiWarning] = useState<string | null>(null);
+  const [humanDispositions, setHumanDispositions] = useState<Record<string, ComparisonHumanDisposition>>({});
+  const [activeAiFindingId, setActiveAiFindingId] = useState<string | null>(null);
+  const [showLocalHints, setShowLocalHints] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
   const [showAllDiffOverlays, setShowAllDiffOverlays] = useState(true);
   const [hideCheckedReviewItems, setHideCheckedReviewItems] = useState(true);
@@ -599,11 +863,28 @@ export function CompareTab({
 
   const refA = useRef<HTMLInputElement>(null);
   const refB = useRef<HTMLInputElement>(null);
+  const compareAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => compareAbortRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (!compareReport) return;
+    setRes(showDeterministicResults
+      ? compareReport.deterministicResults
+      : compareReport.resolvedResults);
+  }, [compareReport, showDeterministicResults, setRes]);
 
   const scrollRefA = useRef<HTMLDivElement>(null);
   const scrollRefB = useRef<HTMLDivElement>(null);
   const isSyncing = useRef(false);
-  const viewerContainerRef = useRef<HTMLDivElement>(null);
+  const {
+    rootRef: viewerContainerRef,
+    dragging: viewerDragging,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+    viewportProps,
+  } = useCanvasPanZoom({ zoom, setZoom });
 
   useEffect(() => {
     if (!comparing || !compareStartedAt) {
@@ -624,23 +905,6 @@ export function CompareTab({
       }
     };
   }, [visualPdfUrls]);
-
-  // Ctrl+Wheel zoom handler
-  useEffect(() => {
-    const container = viewerContainerRef.current;
-    if (!container) return;
-    const handler = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const delta = e.deltaY < 0 ? 1 : -1;
-      setZoom(z => {
-        const step = getZoomStep(z, delta > 0 ? 'in' : 'out');
-        return clampZoom(z + delta * step);
-      });
-    };
-    container.addEventListener('wheel', handler, { passive: false });
-    return () => container.removeEventListener('wheel', handler);
-  }, [results, visualPages]);
 
   // Sync scroll
   const handleScrollA = () => {
@@ -671,20 +935,47 @@ export function CompareTab({
   const isVisualMode = compareMode === 'visual';
   const hasVisualData = isVisualMode && visualPages && visualPages.length > 0;
   const hasAiData = !isVisualMode && results && results.length > 0;
-  const hasData = hasVisualData || hasAiData;
+  const hasWholeDocumentAiData = !isVisualMode && !!wholeDocumentAiResult;
+  const hasData = hasVisualData || hasAiData || hasWholeDocumentAiData;
 
   useEffect(() => {
     onExpandChange?.(hasData);
   }, [hasData, onExpandChange]);
 
   // Get total pages
-  const totalPages = hasVisualData ? visualPages!.length : (results ? results.length : 0);
+  const totalPages = hasVisualData
+    ? visualPages!.length
+    : wholeDocumentAiResult
+      ? Math.max(wholeDocumentAiResult.packageSummary.pageCountBefore, wholeDocumentAiResult.packageSummary.pageCountAfter)
+      : (results ? results.length : 0);
 
   // Get currently active page result (AI mode)
   const currentResult = useMemo(() => {
     if (!results || results.length === 0) return null;
     return results[currentPageIdx] || results[0];
   }, [results, currentPageIdx]);
+
+  const currentAiFindings = useMemo(() => {
+    const pageNumber = currentPageIdx + 1;
+    return (wholeDocumentAiResult?.findings || []).filter(finding =>
+      finding.pageAfter === pageNumber || (finding.pageAfter == null && finding.pageBefore === pageNumber)
+    );
+  }, [wholeDocumentAiResult, currentPageIdx]);
+
+  const filteredAiFindings = useMemo(() => currentAiFindings.filter(finding =>
+    ((finding.severity === 'critical' && showCritical)
+      || (finding.severity === 'high' && showHigh)
+      || (finding.severity === 'medium' && showMedium)
+      || (finding.severity === 'low' && showLow))
+    && (!hideCheckedReviewItems || !['ignore', 'intended'].includes(humanDispositions[finding.id] || ''))
+  ), [currentAiFindings, showCritical, showHigh, showMedium, showLow, hideCheckedReviewItems, humanDispositions]);
+
+  const aiCompletionRate = useMemo(() => {
+    const findings = wholeDocumentAiResult?.findings || [];
+    if (!findings.length) return 100;
+    const completed = findings.filter(finding => !!humanDispositions[finding.id]).length;
+    return Math.round(completed / findings.length * 100);
+  }, [wholeDocumentAiResult, humanDispositions]);
 
   // Get current visual page
   const currentVisualPage = useMemo(() => {
@@ -836,6 +1127,27 @@ export function CompareTab({
     }
   };
 
+  const goToAiFinding = (finding: ComparisonAiFinding) => {
+    const page = finding.pageAfter ?? finding.pageBefore;
+    if (!page) return;
+    setCurrentPageIdx(Math.max(0, page - 1));
+    setActiveAiFindingId(finding.id);
+    setActiveDiff(null);
+    window.setTimeout(() => {
+      const beforeBox = finding.bboxBefore;
+      const afterBox = finding.bboxAfter;
+      const scrollPane = (pane: HTMLDivElement | null, box: ComparisonAiFinding['bboxBefore']) => {
+        if (!pane || !box) return;
+        const image = pane.querySelector('img');
+        if (!image) return;
+        const top = image.offsetTop + image.clientHeight * box.y;
+        pane.scrollTo({ top: Math.max(0, top - pane.clientHeight * 0.25), behavior: 'smooth' });
+      };
+      scrollPane(scrollRefA.current, beforeBox);
+      scrollPane(scrollRefB.current, afterBox);
+    }, 80);
+  };
+
   const diffTypeLabel = (type: string) => {
     if (type === 'number_changed') return '숫자';
     if (type === 'text_modified') return '문구';
@@ -884,22 +1196,15 @@ export function CompareTab({
     return Math.round((checkedCount / total) * 100);
   }, [checkedItems, filteredDiffs, severityFilteredReviewItems, currentResult]);
 
-  const API_URL = useMemo(() => {
-    if (typeof window === 'undefined') return '';
-    return ['localhost', '127.0.0.1'].includes(window.location.hostname)
-      ? 'http://localhost:8080'
-      : (window.location.hostname.includes('vercel.app')
-          ? 'https://smart-pdf-ai-merger.onrender.com'
-          : window.location.origin);
-  }, []);
-
   const runCompare = async () => {
     if (!fileA || !fileB) { setError('원본과 수정본 PDF를 모두 선택해주세요.'); return; }
     const api = (window as any).electronAPI;
     setCmp(true);
     setCompareStartedAt(Date.now());
     setCompareStage(isVisualMode ? 'PDF 렌더링 준비 중' : 'PDF 업로드 준비 중');
-    setError(null); setRes(null); setVisualPages(null); setVisualPdfUrls(null); setCurrentPageIdx(0); setCheckedItems({}); setExpandedReviewItems({});
+    setError(null); setRes(null); setCompareReport(null); setShowDeterministicResults(false); setWholeDocumentAiResult(null); setWholeDocumentAiWarning(null); setHumanDispositions({}); setActiveAiFindingId(null); setVisualPages(null); setVisualPdfUrls(null); setCurrentPageIdx(0); setCheckedItems({}); setExpandedReviewItems({});
+    const controller = new AbortController();
+    compareAbortRef.current = controller;
 
     try {
       if (isVisualMode) {
@@ -907,8 +1212,8 @@ export function CompareTab({
         setShowSidebar(false); // auto-hide sidebar in visual mode
         setCompareStage('PDF 페이지 분리 중');
         const [urlsA, urlsB] = await Promise.all([
-          splitPdfToSinglePageUrls(fileA),
-          splitPdfToSinglePageUrls(fileB),
+          splitPdfToSinglePageUrls(fileA, controller.signal),
+          splitPdfToSinglePageUrls(fileB, controller.signal),
         ]);
         const maxLen = Math.max(urlsA.length, urlsB.length);
         const pages: VisualPage[] = [];
@@ -924,76 +1229,64 @@ export function CompareTab({
         setVisualPdfUrls({ urls: [...urlsA, ...urlsB].map(page => page.url) });
         setVisualPages(pages);
       } else {
-        // ─── AI Mode: call /compare-pdfs with numeric precision ───
+        // Whole-document AI is the default path. It performs only lightweight local
+        // text/geometry extraction and translation alignment before GPT review.
         setShowSidebar(true);
 
+        if (wholeDocumentAiEnabled) {
+          setCompareStage('GPT-5.6 Sol 전체 Before / After 비교 준비 중');
+          const aiResult = await runWholeDocumentComparison({
+            beforeFile: fileA,
+            afterFile: fileB,
+            provider: comparisonAiProvider,
+            signal: controller.signal,
+            onProgress: message => setCompareStage(message),
+          });
+          setWholeDocumentAiResult(aiResult);
+          setWholeDocumentAiWarning(null);
+          return;
+        }
+
+        // Legacy/local detailed compare remains available when whole-document AI is disabled.
         if (api) {
           setCompareStage('PDF 분석 엔진 실행 중');
           const pathA = api.getPathForFile ? api.getPathForFile(fileA) : (fileA as any).path;
           const pathB = api.getPathForFile ? api.getPathForFile(fileB) : (fileB as any).path;
           const resp = await api.comparePdfs({ fileA: pathA, fileB: pathB, sensitivity: String(precision) });
           if (resp.success) {
-            setRes(resp.results);
+            setCompareStage(aiReviewEnabled ? 'AI 판정 보강 중' : '기본 비교 결과 정리 중');
+            const reviewed = await reviewComparisonResults<PageResult>(resp.results, {
+              enabled: aiReviewEnabled,
+              policy: 'false-positive-first',
+              signal: controller.signal,
+            });
+            setCompareReport(reviewed);
+            setRes(reviewed.resolvedResults);
           } else {
             setError(resp.error || '비교 중 오류가 발생했습니다.');
           }
         } else {
-          setCompareStage('PDF 업로드 중');
-          const formData = new FormData();
-          formData.append('fileA', fileA);
-          formData.append('fileB', fileB);
-          formData.append('sensitivity', String(precision));
-
-          const response = await fetch(`${API_URL}/compare-pdfs`, {
-            method: 'POST',
-            body: formData,
+          const result = await comparePdfs<PageResult>({
+            fileA,
+            fileB,
+            sensitivity: precision,
+            signal: controller.signal,
+            onProgress: progress => setCompareStage(progress.message),
           });
-
-          if (!response.ok) {
-            const errData = await response.json().catch(() => ({ error: '서버 비교 처리 중 에러가 발생했습니다.' }));
-            throw new Error(errData.error || '서버 응답 오류');
-          }
-
-          const resp = await response.json();
-          if (resp.success && resp.taskId) {
-            const taskId = resp.taskId;
-            let completed = false;
-            const pollStartedAt = Date.now();
-            const maxWaitMs = 10 * 60 * 1000;
-
-            while (!completed) {
-              if (Date.now() - pollStartedAt > maxWaitMs) {
-                throw new Error('비교 시간이 너무 오래 걸려 중단했습니다. 정밀도를 낮춰 다시 시도해 주세요.');
-              }
-              setCompareStage('PDF 구조/텍스트/이미지 차이 분석 중');
-              await new Promise((resolve) => setTimeout(resolve, 1500));
-              const statusRes = await fetch(`${API_URL}/compare-status/${taskId}`);
-              if (!statusRes.ok) {
-                const statusErr = await statusRes.json().catch(() => ({ error: '작업 상태 확인에 실패했습니다.' }));
-                throw new Error(statusErr.error || '작업 상태 확인 오류');
-              }
-              const statusData = await statusRes.json();
-              if (statusData.success) {
-                if (statusData.status === 'completed') {
-                  setRes(statusData.result.results);
-                  completed = true;
-                } else if (statusData.status === 'failed') {
-                  throw new Error(statusData.error || '비교 중 오류가 발생했습니다.');
-                }
-              } else {
-                throw new Error(statusData.error || '서버 작업 조회 실패');
-              }
-            }
-          } else if (resp.success && resp.results) {
-            setRes(resp.results);
-          } else {
-            setError(resp.error || '비교 중 오류가 발생했습니다.');
-          }
+          setCompareStage(aiReviewEnabled ? 'AI 판정 보강 중' : '기본 비교 결과 정리 중');
+          const reviewed = await reviewComparisonResults<PageResult>(result.results, {
+            enabled: aiReviewEnabled,
+            policy: 'false-positive-first',
+            signal: controller.signal,
+          });
+          setCompareReport(reviewed);
+          setRes(reviewed.resolvedResults);
         }
       }
     } catch (e: any) {
-      setError(e.message);
+      setError(e?.name === 'AbortError' ? '비교 작업을 취소했습니다.' : e.message);
     } finally {
+      if (compareAbortRef.current === controller) compareAbortRef.current = null;
       setCmp(false);
       setCompareStartedAt(null);
       setCompareStage('');
@@ -1001,9 +1294,17 @@ export function CompareTab({
   };
 
   const resetAll = () => {
+    compareAbortRef.current?.abort();
+    compareAbortRef.current = null;
     setFileA(null);
     setFileB(null);
     setRes(null);
+    setCompareReport(null);
+    setShowDeterministicResults(false);
+    setWholeDocumentAiResult(null);
+    setWholeDocumentAiWarning(null);
+    setHumanDispositions({});
+    setActiveAiFindingId(null);
     setVisualPages(null);
     setVisualPdfUrls(null);
     setError(null);
@@ -1016,10 +1317,21 @@ export function CompareTab({
     setShowSidebar(true);
   };
 
+  const selectPdf = async (file: File | undefined, setter: React.Dispatch<React.SetStateAction<File | null>>) => {
+    if (!file) return;
+    const issue = await validatePdfUpload(file);
+    if (issue) {
+      setError(issue);
+      return;
+    }
+    setError(null);
+    setter(file);
+  };
+
   const DropZone = ({ file, setFile, inputRef, label }: any) => (
     <div
       onDragOver={e => e.preventDefault()}
-      onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]); }}
+      onDrop={e => { e.preventDefault(); void selectPdf(e.dataTransfer.files[0], setFile); }}
       onClick={() => inputRef.current?.click()}
       onKeyDown={e => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -1058,7 +1370,7 @@ export function CompareTab({
         </>
       )}
       <input type="file" accept=".pdf" className="hidden" ref={inputRef}
-        onChange={e => e.target.files && setFile(e.target.files[0])} />
+        onChange={e => { void selectPdf(e.target.files?.[0], setFile); }} />
     </div>
   );
 
@@ -1068,6 +1380,19 @@ export function CompareTab({
   const showInspection = hasData;
   const compareElapsedLabel = `${Math.floor(compareElapsed / 60)}:${String(compareElapsed % 60).padStart(2, '0')}`;
   const availableViewModes = ['side', 'swipe', 'overlay'] as Array<'side' | 'swipe' | 'overlay'>;
+
+  if (!comparing && wholeDocumentAiResult && fileA && fileB) {
+    return (
+      <ComparisonVisualReview
+        beforeFile={fileA}
+        afterFile={fileB}
+        result={wholeDocumentAiResult}
+        dispositions={humanDispositions}
+        onDisposition={(id, value) => setHumanDispositions(previous => ({ ...previous, [id]: value }))}
+        onNewCompare={resetAll}
+      />
+    );
+  }
 
   return (
     <AnimatePresence mode="wait">
@@ -1123,8 +1448,8 @@ export function CompareTab({
                   <Bot className="size-5" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-[14px] leading-5 font-extrabold text-primary">인공지능 정밀 대조</h3>
-                  <p className="text-[12px] leading-5 text-secondary">OCR & 구조 분석으로 변경점 자동 검출</p>
+                  <h3 className="text-[14px] leading-5 font-extrabold text-primary">AI 전체 인쇄물 대조</h3>
+                  <p className="text-[12px] leading-5 text-secondary">로컬 정렬·측정 + GPT-5.6 Sol 전체 페이지 비교</p>
                 </div>
               </div>
 
@@ -1135,51 +1460,53 @@ export function CompareTab({
                   exit={{ opacity: 0, height: 0 }}
                   className="mt-3 flex flex-col gap-3 border-t border-compare/20 pt-3"
                 >
-                  {/* Precision Slider */}
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[12px] font-bold text-secondary">검수 정밀도</label>
-                      <span className="font-mono text-[13px] font-extrabold text-compare">{precision}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="1"
-                      max="100"
-                      value={precision}
-                      onChange={e => setPrecision(parseInt(e.target.value, 10))}
-                      className="h-2 w-full cursor-pointer appearance-none rounded-full bg-border accent-compare focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
-                    />
-                    <div className="flex justify-between px-0.5 font-mono text-[10px] text-secondary">
-                      <span>1% 관대</span>
-                      <span>100% 초정밀</span>
-                    </div>
+                  <div className="rounded-control border border-border bg-panel px-3 py-2.5" onClick={event => event.stopPropagation()}>
+                    <label className="flex cursor-pointer items-start justify-between gap-3">
+                      <span className="min-w-0">
+                        <span className="block text-[12px] font-extrabold text-primary">GPT 전체 비교 · 권장</span>
+                        <span className="mt-0.5 block text-[10px] leading-4 text-secondary">
+                          대지의 X/Y 이동만 먼저 맞추고, 텍스트·페이지 치수·경량 페이지 이미지를 GPT-5.6 Sol · Medium이 직접 비교합니다.
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={wholeDocumentAiEnabled}
+                        onChange={event => setWholeDocumentAiEnabled(event.target.checked)}
+                        className="mt-0.5 size-4 shrink-0 accent-compare focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      />
+                    </label>
+                    {wholeDocumentAiEnabled && (
+                      <div className="mt-2 flex items-center justify-between gap-2 border-t border-border pt-2">
+                        <span className="text-[9px] font-bold text-secondary">AI 연결</span>
+                        <select
+                          value={comparisonAiProvider}
+                          onChange={event => setComparisonAiProvider(event.target.value as 'configured' | 'codex_bridge' | 'openai')}
+                          className="h-7 rounded-control border border-border bg-white px-2 text-[10px] font-bold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        >
+                          <option value="codex_bridge">Codex Bridge</option>
+                          <option value="openai">OpenAI API</option>
+                          <option value="configured">서버 기본값</option>
+                        </select>
+                      </div>
+                    )}
                   </div>
 
-                  {/* Quick-pick Buttons */}
-                  <div className="flex gap-2">
-                    {([
-                      [40, '구조 검수', '도형·레이아웃 중심'],
-                      [80, '실무 검수', '추천 — 실무 인쇄 검수'],
-                      [95, '초정밀 검수', '미세 자간까지 감지'],
-                    ] as const).map(([val, label, desc]) => (
-                      <button
-                        key={val}
-                        onClick={(e) => { e.stopPropagation(); setCompareMode('ai'); setPrecision(val); }}
-                        aria-pressed={precision === val}
-                        aria-label={`${label}: ${desc}`}
-                        title={desc}
-                        className={cn(
-                          'flex min-h-control-md flex-1 cursor-pointer flex-col items-center justify-center rounded-control border px-2 py-1.5 text-[10px] transition-[color,background-color,border-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2',
-                          precision === val
-                            ? 'border-compare bg-compare text-white shadow-panel'
-                            : 'border-border bg-panel text-secondary hover:border-compare hover:bg-compare-subtle'
-                        )}
-                      >
-                        <span className="font-extrabold">{val}%</span>
-                        <span className={cn('mt-0.5 text-[9px]', precision === val ? 'text-blue-100' : 'text-secondary')}>{label}</span>
-                      </button>
-                    ))}
-                  </div>
+                  {!wholeDocumentAiEnabled && <>
+                    <div className="rounded-control border border-warning/25 bg-warning-subtle/35 px-3 py-2 text-[10px] leading-4 text-secondary">
+                      GPT 전체 비교를 끄면 기존 로컬 정밀 비교엔진을 사용합니다. 이 모드는 더 많은 픽셀/도형 후보를 만들 수 있어 세밀하지만 처리 시간이 길고 노이즈가 많을 수 있습니다.
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[12px] font-bold text-secondary">로컬 상세 비교 민감도</label>
+                        <span className="font-mono text-[13px] font-extrabold text-compare">{precision}%</span>
+                      </div>
+                      <input type="range" min="1" max="100" value={precision} onChange={e => setPrecision(parseInt(e.target.value, 10))} className="h-2 w-full cursor-pointer appearance-none rounded-full bg-border accent-compare focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2" />
+                      <div className="flex justify-between px-0.5 font-mono text-[10px] text-secondary"><span>1% 관대</span><span>100% 초정밀</span></div>
+                    </div>
+                    <div className="flex gap-2">
+                      {([[40, '구조 검수'], [80, '실무 검수'], [95, '초정밀 검수']] as const).map(([val, label]) => <button key={val} type="button" onClick={(event) => { event.stopPropagation(); setPrecision(val); }} className={cn('flex min-h-control-md flex-1 flex-col items-center justify-center rounded-control border px-2 py-1.5 text-[10px] font-bold', precision === val ? 'border-compare bg-compare text-white' : 'border-border bg-panel text-secondary hover:border-compare')}><span>{val}%</span><span className="mt-0.5 text-[9px]">{label}</span></button>)}
+                    </div>
+                  </>}
                 </motion.div>
               )}
             </Panel>
@@ -1219,7 +1546,7 @@ export function CompareTab({
               <div className="space-y-1 rounded-control border border-border bg-subtle p-3 text-[12px] leading-5 text-secondary">
                 <p>• 서버 AI 연산을 생략하고 <span className="font-bold text-primary">0.5초 이내</span> 초고속 렌더링</p>
                 <p>• 듀얼 연동, 투명도 오버레이, 스와이프 슬라이더 뷰 모두 활용 가능</p>
-                <p>• <span className="font-bold text-primary">최대 5000% 선명 줌</span>으로 미세한 차이를 육안으로 확인</p>
+                <p>• <span className="font-bold text-primary">최대 400% 선명 줌</span>으로 미세한 차이를 육안으로 확인</p>
                 <p>• 변경사항 하이라이트 없이 뷰어 도구만 활용하는 몰입형 모드</p>
               </div>
             </Panel>
@@ -1289,6 +1616,13 @@ export function CompareTab({
                 <div className="rounded-control border border-border bg-subtle px-3 py-2">렌더링</div>
                 <div className="rounded-control border border-border bg-subtle px-3 py-2">차이 분석</div>
               </div>
+              <button
+                type="button"
+                onClick={() => compareAbortRef.current?.abort()}
+                className="mt-4 inline-flex h-9 items-center rounded-control border border-border bg-panel px-3 text-xs font-bold text-secondary transition-colors hover:bg-subtle hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                비교 취소
+              </button>
             </div>
             </PanelContent>
           </Panel>
@@ -1342,13 +1676,42 @@ export function CompareTab({
               <div className="w-px h-5 bg-gray-250" />
               <div>
                 <h2 className="text-xs font-black text-gray-900 tracking-tight flex items-center gap-2">
-                  {isVisualMode ? '👁️ 즉시 육안 검수' : '🤖 인공지능 정밀 대조'}
+                  {isVisualMode ? '👁️ 즉시 육안 검수' : '🤖 AI 전체 인쇄물 대조'}
                   {!isVisualMode && (
                     <span className="text-[9px] bg-blue-50 text-blue-600 border border-blue-100 font-black px-2 py-0.5 rounded-full uppercase tracking-wider">
                       {precision}% PRECISION
                     </span>
                   )}
+                  {wholeDocumentAiResult ? (
+                    <span className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[9px] font-black text-violet-700">
+                      GPT 전체 비교 · {wholeDocumentAiResult.findings.length}건
+                    </span>
+                  ) : wholeDocumentAiWarning ? (
+                    <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-black text-amber-800">
+                      AI 실패 · 로컬 힌트 유지
+                    </span>
+                  ) : compareReport && !wholeDocumentAiEnabled ? (
+                    <span className={cn(
+                      'rounded-full border px-2 py-0.5 text-[9px] font-black',
+                      compareReport.aiReview.status === 'completed'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : compareReport.aiReview.status === 'failed'
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : 'border-gray-200 bg-gray-50 text-gray-600',
+                    )}>
+                      {compareReport.aiReview.status === 'completed'
+                        ? `AI 보강 · 억제 ${compareReport.aiReview.suppressedCount}건`
+                        : compareReport.aiReview.status === 'failed'
+                          ? 'AI 보강 실패 · 기본 결과 유지'
+                          : '기본 엔진'}
+                    </span>
+                  ) : null}
                 </h2>
+                {(wholeDocumentAiWarning || compareReport?.aiReview.warning) && (
+                  <p className="mt-0.5 max-w-[420px] truncate text-[9px] font-semibold text-amber-700" title={wholeDocumentAiWarning || compareReport?.aiReview.warning}>
+                    {wholeDocumentAiWarning || compareReport?.aiReview.warning}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1404,6 +1767,21 @@ export function CompareTab({
               {/* Sidebar toggle (AI mode only) */}
               {!isVisualMode && (
                 <>
+                  {compareReport?.aiReview.status === 'completed' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDeterministicResults(value => !value)}
+                      aria-pressed={showDeterministicResults}
+                      className={cn(
+                        'h-7 rounded-lg border px-2 text-[9px] font-black transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus',
+                        showDeterministicResults
+                          ? 'border-blue-200 bg-blue-50 text-blue-700'
+                          : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50',
+                      )}
+                    >
+                      {showDeterministicResults ? 'AI 보강 결과 보기' : 'AI 판단 제외하고 보기'}
+                    </button>
+                  )}
                   <div className="w-px h-5 bg-gray-250" />
                   <button
                     onClick={() => setShowSidebar(!showSidebar)}
@@ -1457,11 +1835,11 @@ export function CompareTab({
                   <ChevronRight className="w-4 h-4" />
                 </button>
                 <div className="w-full h-px bg-gray-200" />
-                <button onClick={() => setZoom(z => clampZoom(z + getZoomStep(z, 'in')))} className="w-11 h-9 rounded-xl border border-gray-200 bg-gray-50 text-gray-500 hover:bg-gray-100 cursor-pointer flex items-center justify-center" title="확대">
+                <button onClick={zoomIn} disabled={zoom >= CANVAS_MAX_ZOOM} className="w-11 h-9 rounded-xl border border-gray-200 bg-gray-50 text-gray-500 hover:bg-gray-100 cursor-pointer flex items-center justify-center disabled:cursor-not-allowed disabled:opacity-35" title="확대">
                   <ZoomIn className="w-4 h-4" />
                 </button>
-                <div className="text-[10px] font-black text-gray-700">{zoom}%</div>
-                <button onClick={() => setZoom(z => clampZoom(z - getZoomStep(z, 'out')))} className="w-11 h-9 rounded-xl border border-gray-200 bg-gray-50 text-gray-500 hover:bg-gray-100 cursor-pointer flex items-center justify-center" title="축소">
+                <button type="button" onClick={resetZoom} className="text-[10px] font-black text-gray-700" title="100%로 초기화">{zoom}%</button>
+                <button onClick={zoomOut} disabled={zoom <= CANVAS_MIN_ZOOM} className="w-11 h-9 rounded-xl border border-gray-200 bg-gray-50 text-gray-500 hover:bg-gray-100 cursor-pointer flex items-center justify-center disabled:cursor-not-allowed disabled:opacity-35" title="축소">
                   <ZoomOut className="w-4 h-4" />
                 </button>
               </div>
@@ -1476,8 +1854,34 @@ export function CompareTab({
                 )}
                 style={{ minWidth: showSidebar ? '18rem' : '0' }}
               >
-                {showSidebar && (
+                {showSidebar && wholeDocumentAiResult && !showLocalHints && (
+                  <AiComparisonSidebar
+                    findings={filteredAiFindings}
+                    allFindingCount={wholeDocumentAiResult.findings.length}
+                    activeId={activeAiFindingId}
+                    dispositions={humanDispositions}
+                    completionRate={aiCompletionRate}
+                    result={wholeDocumentAiResult}
+                    hideResolved={hideCheckedReviewItems}
+                    onToggleHideResolved={() => setHideCheckedReviewItems(value => !value)}
+                    onSelect={goToAiFinding}
+                    onDisposition={(id, value) => setHumanDispositions(previous => ({ ...previous, [id]: value }))}
+                    onShowLocalHints={() => setShowLocalHints(true)}
+                  />
+                )}
+                {showSidebar && (!wholeDocumentAiResult || showLocalHints) && (
                   <>
+                    {wholeDocumentAiResult && showLocalHints && (
+                      <div className="flex-shrink-0 border-b border-violet-100 bg-violet-50 px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowLocalHints(false)}
+                          className="w-full rounded-lg border border-violet-200 bg-white px-2 py-1 text-[9px] font-black text-violet-700 hover:bg-violet-50"
+                        >
+                          AI 전체 비교 결과로 돌아가기
+                        </button>
+                      </div>
+                    )}
                     <div className="px-3 py-3 border-b border-gray-150 bg-gray-50/70 select-none flex-shrink-0">
                       <div className="flex items-center justify-between gap-2">
                         <div>
@@ -1588,6 +1992,17 @@ export function CompareTab({
                                         {REVIEW_SEVERITY_LABEL[item.severity] || item.severity}
                                       </span>
                                       <span className="text-[8px] font-bold text-gray-400">{m.label}</span>
+                                      <span className={cn(
+                                        'rounded-full border px-1.5 py-0.5 text-[8px] font-bold',
+                                        item.aiSource === 'ai'
+                                          ? 'border-violet-200 bg-violet-50 text-violet-700'
+                                          : 'border-gray-200 bg-gray-50 text-gray-500',
+                                      )}>
+                                        {item.aiSource === 'ai' ? 'AI 보강' : '기본 엔진'}
+                                      </span>
+                                      {item.requiresHumanReview && (
+                                        <span className="rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-800">확인 필요</span>
+                                      )}
                                     </div>
                                     <p className="text-[11px] text-gray-900 font-black leading-snug mt-1">{item.title}</p>
                                   </div>
@@ -1719,7 +2134,14 @@ export function CompareTab({
                   <div className="flex items-center gap-2">
                     <Sparkles className="w-3.5 h-3.5 text-blue-500" />
                     <div className="text-[10px] text-gray-600 font-medium">
-                      <span className="font-bold text-gray-900">정밀도 {precision}%</span> 모드 · 검출 {filteredDiffs.length}건 · OCR & Native 검증 완료
+                      {wholeDocumentAiResult ? (
+                        <>
+                          <span className="font-bold text-gray-900">{wholeDocumentAiResult.model || 'GPT'} · {wholeDocumentAiResult.reasoningEffort || 'medium'}</span>
+                          {' '}· 현재 페이지 AI 변경 {currentAiFindings.length}건 · 로컬 힌트 {filteredDiffs.length}건
+                        </>
+                      ) : (
+                        <><span className="font-bold text-gray-900">로컬 힌트 {precision}%</span> · 검출 {filteredDiffs.length}건 · AI 전체 비교 {wholeDocumentAiEnabled ? '대기/실패' : '꺼짐'}</>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1752,6 +2174,11 @@ export function CompareTab({
                     showDiffs={!isVisualMode}
                     aspectRatio={currentVisualPage?.aspectA}
                     overlayRole="before"
+                    viewportProps={viewportProps}
+                    dragging={viewerDragging}
+                    aiFindings={currentAiFindings}
+                    activeAiFindingId={activeAiFindingId}
+                    humanDispositions={humanDispositions}
                   />
                   
                   {/* Floating scroll lock indicator */}
@@ -1780,13 +2207,18 @@ export function CompareTab({
                     showDiffs={!isVisualMode}
                     aspectRatio={currentVisualPage?.aspectB}
                     overlayRole="after"
+                    viewportProps={viewportProps}
+                    dragging={viewerDragging}
+                    aiFindings={currentAiFindings}
+                    activeAiFindingId={activeAiFindingId}
+                    humanDispositions={humanDispositions}
                   />
                 </div>
               )}
 
               {/* ── Swipe View Slider ── */}
               {viewMode === 'swipe' && (
-                <div className="flex-1 border border-gray-200 rounded-2xl overflow-auto shadow-sm relative bg-gray-100 flex items-center justify-center select-none p-4 min-h-0 scrollbar-thin">
+                <div {...viewportProps} className={cn('relative flex min-h-0 flex-1 select-none items-center justify-center overflow-auto rounded-2xl border border-gray-200 bg-gray-100 p-4 shadow-sm scrollbar-thin', zoom > 100 && (viewerDragging ? 'cursor-grabbing' : 'cursor-grab'))}>
                   <div 
                     className="relative overflow-hidden bg-white border border-gray-200 rounded-xl shadow-lg"
                     style={{ width: `${zoom}%`, aspectRatio: currentVisualPage?.aspectA || 1 / 1.414 }}
@@ -1814,6 +2246,7 @@ export function CompareTab({
                     
                     {/* Vertical Swipe Divider Handle */}
                     <div 
+                      data-canvas-no-pan
                       className="absolute top-0 bottom-0 w-0.5 bg-blue-500 cursor-ew-resize z-40 flex items-center justify-center"
                       style={{ left: `${sliderPos}%` }}
                       onMouseDown={(e) => {
@@ -1845,6 +2278,14 @@ export function CompareTab({
                     <div className="absolute top-2 right-2 bg-white/95 backdrop-blur text-gray-800 text-[9px] font-black px-2 py-0.5 rounded-lg border border-gray-200 shadow-sm z-10 pointer-events-none">
                       AFTER (우)
                     </div>
+                    {!isVisualMode && (
+                      <AiFindingBoxes
+                        findings={currentAiFindings}
+                        activeId={activeAiFindingId}
+                        role="after"
+                        dispositions={humanDispositions}
+                      />
+                    )}
                   </div>
                 </div>
               )}
@@ -1894,7 +2335,7 @@ export function CompareTab({
                     </div>
                   </div>
 
-                  <div className="flex-1 border border-gray-200 rounded-2xl overflow-auto shadow-sm relative bg-gray-100 flex items-center justify-center p-4 min-h-0 scrollbar-thin">
+                  <div {...viewportProps} className={cn('relative flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-2xl border border-gray-200 bg-gray-100 p-4 shadow-sm scrollbar-thin', zoom > 100 && (viewerDragging ? 'cursor-grabbing' : 'cursor-grab'))}>
                     <div 
                       className="relative overflow-hidden bg-white border border-gray-200 rounded-lg shadow-lg"
                       style={{ width: `${zoom}%`, aspectRatio: currentVisualPage?.aspectA || 1 / 1.414 }}
@@ -1921,6 +2362,14 @@ export function CompareTab({
                           imageRendering: !isVisualMode && zoom > 150 ? 'pixelated' : 'auto'
                         }}
                       />
+                      {!isVisualMode && (
+                        <AiFindingBoxes
+                          findings={currentAiFindings}
+                          activeId={activeAiFindingId}
+                          role="after"
+                          dispositions={humanDispositions}
+                        />
+                      )}
                     </div>
                   </div>
                 </div>

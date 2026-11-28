@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "jobId": "compare_723d5becb2544755ba6c5f493a4d839e",
+  "jobDir": "jobs/compare_723d5becb2544755ba6c5f493a4d839e",
+  "model": "gpt-5.6-sol",
+  "reasoningEffort": "high",
+  "beforePageImages": [
+    "before-page-0001.jpg"
+  ],
+  "afterPageImages": [
+    "after-page-0001.jpg"
+  ],
+  "detailImages": [
+    "print-detail-0001.png",
+    "print-detail-0002.png",
+    "print-detail-0003.png",
+    "print-detail-0004.png"
+  ],
+  "createdAt": "2026-08-20T05:33:11.282Z"
+}

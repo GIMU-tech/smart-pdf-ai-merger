@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GANI FLOW · 자연어 작업 도우미 홈 시안</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap');
+
+    :root {
+      color-scheme: light;
+      --bg: #f8fafc;
+      --panel: #ffffff;
+      --text: #0f172a;
+      --secondary: #475569;
+      --muted: #64748b;
+      --faint: #94a3b8;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --subtle: #f1f5f9;
+      --violet: #7c3aed;
+      --violet-dark: #6d28d9;
+      --violet-soft: #f3e8ff;
+      --focus: #8b5cf6;
+      --shadow: 0 20px 56px rgba(30, 41, 59, 0.10), 0 2px 8px rgba(30, 41, 59, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body { min-height: 100%; }
+
+    body {
+      margin: 0;
+      min-width: 320px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Inter, "Noto Sans KR", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+
+    button:focus-visible,
+    input:focus-visible {
+      outline: 3px solid rgba(139, 92, 246, 0.28);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .app {
+      display: flex;
+      min-height: 100vh;
+      min-height: 100dvh;
+      overflow: hidden;
+    }
+
+    .rail {
+      position: relative;
+      z-index: 3;
+      display: flex;
+      width: 72px;
+      min-height: 100vh;
+      flex: 0 0 72px;
+      flex-direction: column;
+      align-items: center;
+      border-right: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.96);
+      padding: 16px 8px;
+    }
+
+    .rail-brand {
+      display: grid;
+      width: 44px;
+      height: 44px;
+      margin-bottom: 28px;
+      place-items: center;
+      border: 1px solid #ede9fe;
+      border-radius: 14px;
+      background: #fff;
+      box-shadow: 0 5px 14px rgba(76, 29, 149, 0.08);
+      transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+    }
+
+    .rail-brand:hover {
+      transform: translateY(-1px);
+      border-color: #ddd6fe;
+      box-shadow: 0 9px 22px rgba(76, 29, 149, 0.12);
+    }
+
+    .layer-g { width: 36px; height: 36px; }
+
+    .rail-list {
+      display: flex;
+      width: 100%;
+      flex: 1;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 4px;
+    }
+
+    .rail-item {
+      display: flex;
+      width: 100%;
+      min-height: 48px;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 4px;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 700;
+      transition: color 160ms ease, background 160ms ease;
+    }
+
+    .rail-item:hover { background: var(--subtle); color: var(--text); }
+    .rail-item.active { background: #eef2f7; color: var(--text); }
+    .rail-item.muted { color: #b3bfce; }
+    .rail-item .icon { width: 16px; height: 16px; }
+
+    .rail-label { display: flex; align-items: center; gap: 2px; line-height: 1; }
+    .beta-mini { color: #db2777; font-size: 7px; font-weight: 800; }
+
+    .rail-bottom { display: flex; flex-direction: column; gap: 4px; }
+
+    .rail-square {
+      display: grid;
+      width: 38px;
+      height: 38px;
+      place-items: center;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--muted);
+    }
+
+    .rail-square:hover { background: var(--subtle); color: var(--text); }
+    .rail-square .icon { width: 17px; height: 17px; }
+
+    .main {
+      position: relative;
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      flex-direction: column;
+      overflow: auto;
+      background-color: var(--bg);
+      background-image: radial-gradient(circle at 1px 1px, rgba(15, 23, 42, 0.035) 1px, transparent 0);
+      background-size: 22px 22px;
+    }
+
+    .main::before {
+      content: "";
+      position: fixed;
+      inset: 0 0 0 72px;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 50% 32%, rgba(124, 58, 237, 0.055), transparent 32%),
+        linear-gradient(to bottom, rgba(255,255,255,.48), transparent 44%);
+    }
+
+    .top-space { height: 32px; flex: 0 0 32px; }
+
+    .home {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      min-height: calc(100dvh - 32px);
+      align-items: center;
+      justify-content: center;
+      padding: 24px 32px 48px;
+    }
+
+    .home-inner {
+      width: min(1220px, 100%);
+      transform: translateY(-2.5vh);
+      animation: enter 420ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+
+    .brand-lockup { text-align: center; }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      text-align: left;
+    }
+
+    .brand .layer-g { width: 64px; height: 64px; flex: 0 0 auto; }
+    .brand-name { display: flex; align-items: baseline; white-space: nowrap; line-height: 1; }
+    .brand-gani { color: #0f172a; font-size: 38px; font-weight: 800; letter-spacing: -0.04em; }
+    .brand-flow { margin-left: 10px; color: var(--violet); font-size: 38px; font-weight: 700; letter-spacing: .12em; }
+    .brand-desc { display: block; margin-top: 8px; color: #64748b; font-size: 11px; font-weight: 700; letter-spacing: .28em; }
+
+    .tagline {
+      margin: 17px 0 0;
+      color: #64748b;
+      font-size: 14px;
+      font-weight: 500;
+    }
+
+    .assistant-wrap {
+      width: min(840px, 100%);
+      margin: 36px auto 0;
+    }
+
+    .assistant-label {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      margin-bottom: 11px;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .assistant-label .spark { width: 15px; height: 15px; color: var(--violet); }
+
+    .command-shell {
+      position: relative;
+      padding: 1px;
+      border-radius: 22px;
+      background: linear-gradient(120deg, rgba(196, 181, 253, .82), rgba(226, 232, 240, .95) 42%, rgba(167, 139, 250, .78));
+      box-shadow: var(--shadow), 0 0 0 7px rgba(124, 58, 237, 0.025);
+      transition: box-shadow 180ms ease, transform 180ms ease;
+    }
+
+    .command-shell:focus-within {
+      transform: translateY(-1px);
+      box-shadow: 0 24px 64px rgba(76, 29, 149, .14), 0 0 0 4px rgba(139, 92, 246, .12);
+    }
+
+    .command-form {
+      display: grid;
+      grid-template-columns: 44px minmax(0, 1fr) 44px 52px;
+      min-height: 72px;
+      align-items: center;
+      gap: 4px;
+      border-radius: 21px;
+      background: rgba(255, 255, 255, .96);
+      padding: 8px 9px 8px 14px;
+      backdrop-filter: blur(18px);
+    }
+
+    .assistant-mark {
+      display: grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
+      border-radius: 12px;
+      background: linear-gradient(145deg, #f5f3ff, #ede9fe);
+      color: var(--violet-dark);
+    }
+
+    .assistant-mark .icon { width: 19px; height: 19px; }
+
+    .command-input {
+      width: 100%;
+      height: 52px;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 500;
+    }
+
+    .command-input::placeholder { color: #94a3b8; font-weight: 500; }
+
+    .attach,
+    .send {
+      display: grid;
+      width: 44px;
+      height: 44px;
+      place-items: center;
+      border: 0;
+      border-radius: 14px;
+      transition: transform 150ms ease, background 150ms ease, box-shadow 150ms ease;
+    }
+
+    .attach { background: transparent; color: #64748b; }
+    .attach:hover { background: var(--subtle); color: var(--text); }
+
+    .send {
+      width: 48px;
+      background: linear-gradient(145deg, #8b5cf6, #6d28d9);
+      color: white;
+      box-shadow: 0 8px 18px rgba(109, 40, 217, .25);
+    }
+
+    .send:hover { transform: translateY(-1px); box-shadow: 0 11px 24px rgba(109, 40, 217, .32); }
+    .attach .icon, .send .icon { width: 19px; height: 19px; }
+
+    .suggestions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 7px;
+      margin-top: 13px;
+    }
+
+    .suggestion {
+      min-height: 32px;
+      border: 1px solid rgba(203, 213, 225, .82);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, .72);
+      padding: 6px 11px;
+      color: #64748b;
+      font-size: 11px;
+      font-weight: 600;
+      box-shadow: 0 2px 5px rgba(15, 23, 42, .025);
+      transition: border-color 150ms ease, color 150ms ease, background 150ms ease, transform 150ms ease;
+    }
+
+    .suggestion:hover {
+      transform: translateY(-1px);
+      border-color: #c4b5fd;
+      background: white;
+      color: var(--violet-dark);
+    }
+
+    .assistant-note {
+      min-height: 18px;
+      margin: 9px 0 0;
+      color: #94a3b8;
+      font-size: 10px;
+      font-weight: 500;
+      text-align: center;
+    }
+
+    .assistant-note.active { color: var(--violet-dark); font-weight: 700; }
+
+    .workspace-scroll { margin-top: 31px; overflow-x: auto; scrollbar-width: thin; }
+
+    .workspace-groups {
+      display: flex;
+      width: max-content;
+      min-width: 100%;
+      justify-content: center;
+      padding: 8px 28px 20px;
+    }
+
+    .group {
+      position: relative;
+      flex: 0 0 auto;
+      padding: 2px 20px;
+    }
+
+    .group:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      top: 14px;
+      right: 0;
+      bottom: 4px;
+      width: 1px;
+      background: var(--border-strong);
+      opacity: .72;
+    }
+
+    .group-title {
+      margin: 0 0 15px;
+      color: #64748b;
+      font-size: 12px;
+      font-weight: 400;
+      text-align: center;
+    }
+
+    .tools { display: flex; justify-content: center; gap: 3px; }
+
+    .tool {
+      position: relative;
+      display: flex;
+      width: 96px;
+      min-height: 78px;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      border: 0;
+      border-radius: 14px;
+      background: transparent;
+      color: var(--text);
+      padding: 7px 5px;
+      transition: background 160ms ease, transform 160ms ease;
+    }
+
+    .tool:hover { background: rgba(241, 245, 249, .92); }
+    .tool:hover .tool-icon { transform: translateY(-2px) scale(1.08); }
+    .tool-icon { width: 22px; height: 22px; transition: transform 160ms ease; }
+    .tool-name { display: flex; align-items: center; gap: 4px; white-space: nowrap; color: #1e293b; font-size: 12px; font-weight: 700; }
+    .beta { border-radius: 5px; background: #fce7f3; color: #db2777; padding: 2px 5px; font-size: 8px; font-weight: 800; }
+
+    .sky { color: #0ea5e9; }
+    .blue { color: #3b82f6; }
+    .amber { color: #f59e0b; }
+    .rose { color: #f43f5e; }
+    .emerald { color: #10b981; }
+    .pink { color: #ec4899; }
+    .violet { color: #8b5cf6; }
+    .fuchsia { color: #d946ef; }
+    .orange { color: #f97316; }
+    .cyan { color: #06b6d4; }
+
+    .mockup-badge {
+      position: fixed;
+      right: 18px;
+      bottom: 16px;
+      z-index: 5;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: rgba(255,255,255,.82);
+      padding: 7px 10px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 700;
+      box-shadow: 0 4px 14px rgba(15,23,42,.06);
+      backdrop-filter: blur(12px);
+    }
+
+    .icon { display: block; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+
+    @keyframes enter {
+      from { opacity: 0; transform: translateY(calc(-2.5vh + 12px)); }
+      to { opacity: 1; transform: translateY(-2.5vh); }
+    }
+
+    @media (max-width: 1040px) {
+      .home { align-items: flex-start; padding-top: 52px; }
+      .home-inner { transform: none; }
+      .workspace-groups { justify-content: flex-start; }
+      @keyframes enter { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+    }
+
+    @media (max-width: 720px) {
+      .rail { width: 60px; flex-basis: 60px; padding-inline: 6px; }
+      .main::before { left: 60px; }
+      .top-space { height: 16px; flex-basis: 16px; }
+      .home { padding: 24px 14px 40px; }
+      .brand .layer-g { width: 50px; height: 50px; }
+      .brand-gani, .brand-flow { font-size: 29px; }
+      .brand-flow { margin-left: 7px; }
+      .brand-desc { font-size: 9px; letter-spacing: .22em; }
+      .tagline { font-size: 12px; }
+      .assistant-wrap { margin-top: 28px; }
+      .command-form { grid-template-columns: 36px minmax(0, 1fr) 44px; min-height: 64px; padding-left: 10px; }
+      .assistant-mark { width: 32px; height: 32px; }
+      .attach { display: none; }
+      .send { width: 42px; height: 42px; }
+      .command-input { font-size: 13px; }
+      .workspace-scroll { margin-top: 24px; }
+      .mockup-badge { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        scroll-behavior: auto !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-files" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v12"/><rect x="8" y="6" width="12" height="16" rx="2"/><path d="M12 10h4M12 14h4"/></symbol>
+      <symbol id="i-output" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h8"/><path d="M14 2v6h6M12 15h9M18 12l3 3-3 3"/></symbol>
+      <symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+      <symbol id="i-file-image" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><circle cx="10" cy="13" r="2"/><path d="m20 17-3-3-5 5"/></symbol>
+      <symbol id="i-images" viewBox="0 0 24 24"><rect x="3" y="3" width="15" height="15" rx="2"/><path d="m3 15 4-4 4 4 2-2 5 5"/><path d="M8 21h11a2 2 0 0 0 2-2V8"/></symbol>
+      <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4"/></symbol>
+      <symbol id="i-ruler" viewBox="0 0 24 24"><path d="m16 2 6 6L8 22l-6-6Z"/><path d="m7 15 2 2M10 12l2 2M13 9l2 2M16 6l2 2"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5Z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/></symbol>
+      <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="7" r="3"/><circle cx="6" cy="17" r="3"/><path d="m8.6 8.5 12 7M8.6 15.5 21 8"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1V21h-4v-.09a1.7 1.7 0 0 0-1.1-1.51 1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1-.4H3v-4h.09A1.7 1.7 0 0 0 4.6 8.5a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1V3h4v.09A1.7 1.7 0 0 0 15.5 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.4.3.7.6.9 1 .1.3.1.7.1 1h.1v4h-.09a1.7 1.7 0 0 0-1.01 0Z"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3-1.4 4.1a5 5 0 0 1-3.1 3.1L3.5 12l4 1.4a5 5 0 0 1 3.1 3.1L12 20.5l1.4-4a5 5 0 0 1 3.1-3.1l4-1.4-4-1.8a5 5 0 0 1-3.1-3.1Z"/><path d="m19 3-.5 1.5L17 5l1.5.5L19 7l.5-1.5L21 5l-1.5-.5Z"/></symbol>
+      <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app">
+    <aside class="rail" aria-label="주 메뉴">
+      <button class="rail-brand" type="button" aria-label="GANI FLOW 홈">
+        <svg class="layer-g" viewBox="0 0 512 512" aria-hidden="true">
+          <defs><mask id="g-cut-small"><rect width="512" height="512" fill="#000"/><rect x="112" y="96" width="320" height="320" rx="88" fill="#fff"/><rect x="184" y="168" width="176" height="176" rx="52" fill="#000"/><rect x="326" y="176" width="118" height="104" fill="#000"/><rect x="280" y="256" width="152" height="64" rx="20" fill="#fff"/></mask></defs>
+          <rect x="48" y="48" width="320" height="320" rx="88" fill="#c4b5fd"/><rect x="80" y="72" width="320" height="320" rx="88" fill="#8b5cf6"/><rect width="512" height="512" fill="#5b21b6" mask="url(#g-cut-small)"/>
+        </svg>
+      </button>
+      <nav class="rail-list" aria-label="작업 도구">
+        <button class="rail-item muted" type="button"><svg class="icon"><use href="#i-plus"/></svg><span>New</span></button>
+        <button class="rail-item active" type="button" aria-current="page"><svg class="icon"><use href="#i-home"/></svg><span>홈</span></button>
+        <button class="rail-item" type="button"><svg class="icon"><use href="#i-files"/></svg><span>병합</span></button>
+        <button class="rail-item" type="button"><svg class="icon"><use href="#i-output"/></svg><span>분리</span></button>
+        <button class="rail-item" type="button"><svg class="icon"><use href="#i-printer"/></svg><span>출력</span></button>
+        <button class="rail-item" type="button"><svg class="icon"><use href="#i-search"/></svg><span>비교</span></button>
+        <button class="rail-item" type="button"><svg class="icon"><use href="#i-file-image"/></svg><span>뷰어</span></button>
+        <button class="rail-item" type="button"><svg class="icon"><use href="#i-images"/></svg><span>이미지</span></button>
+        <button class="rail-item" type="button"><svg class="icon"><use href="#i-film"/></svg><span class="rail-label">GIF <span class="beta-mini">BETA</span></span></button>
+      </nav>
+      <div class="rail-bottom">
+        <button class="rail-square" type="button" aria-label="설정"><svg class="icon"><use href="#i-settings"/></svg></button>
+        <button class="rail-square" type="button" aria-label="더보기"><svg class="icon"><use href="#i-more"/></svg></button>
+      </div>
+    </aside>
+
+    <main class="main" id="main-content">
+      <div class="top-space" aria-hidden="true"></div>
+      <section class="home" aria-labelledby="home-title">
+        <div class="home-inner">
+          <header class="brand-lockup">
+            <h1 id="home-title" class="brand">
+              <svg class="layer-g" viewBox="0 0 512 512" aria-hidden="true">
+                <defs><mask id="g-cut-large"><rect width="512" height="512" fill="#000"/><rect x="112" y="96" width="320" height="320" rx="88" fill="#fff"/><rect x="184" y="168" width="176" height="176" rx="52" fill="#000"/><rect x="326" y="176" width="118" height="104" fill="#000"/><rect x="280" y="256" width="152" height="64" rx="20" fill="#fff"/></mask></defs>
+                <rect x="48" y="48" width="320" height="320" rx="88" fill="#c4b5fd"/><rect x="80" y="72" width="320" height="320" rx="88" fill="#8b5cf6"/><rect width="512" height="512" fill="#5b21b6" mask="url(#g-cut-large)"/>
+              </svg>
+              <span>
+                <span class="brand-name"><span class="brand-gani">GANI</span><span class="brand-flow">FLOW</span></span>
+                <span class="brand-desc">DESIGN FILE WORKSPACE</span>
+              </span>
+            </h1>
+            <p class="tagline">파일 정리, 변환, 검수, 이미지 작업을 한 흐름으로 시작합니다.</p>
+          </header>
+
+          <section class="assistant-wrap" aria-labelledby="assistant-title">
+            <h2 class="assistant-label" id="assistant-title"><svg class="icon spark"><use href="#i-spark"/></svg>하고 싶은 작업을 한 문장으로 알려주세요</h2>
+            <div class="command-shell">
+              <form class="command-form" id="command-form">
+                <span class="assistant-mark" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></span>
+                <label class="sr-only" for="command-input">GANI FLOW 작업 명령</label>
+                <input class="command-input" id="command-input" autocomplete="off" placeholder="예: 이미지들을 860px로 맞춘 뒤 세로로 이어붙여줘" />
+                <button class="attach" type="button" aria-label="작업할 파일 첨부" title="파일 첨부"><svg class="icon"><use href="#i-paperclip"/></svg></button>
+                <button class="send" type="submit" aria-label="작업 계획 만들기" title="작업 계획 만들기"><svg class="icon"><use href="#i-arrow"/></svg></button>
+              </form>
+            </div>
+            <div class="suggestions" aria-label="추천 명령">
+              <button class="suggestion" type="button" data-prompt="이미지들을 가로 860px로 맞춰줘">이미지 860px 일괄 변경</button>
+              <button class="suggestion" type="button" data-prompt="선택한 PDF를 하나로 병합하고 파일명을 정리해줘">PDF 병합 후 이름 정리</button>
+              <button class="suggestion" type="button" data-prompt="상세페이지 이미지를 10,000px마다 자연스럽게 잘라줘">상세페이지 자연스럽게 자르기</button>
+            </div>
+            <p class="assistant-note" id="assistant-note" aria-live="polite">파일은 작업 계획을 확인한 뒤에만 처리합니다.</p>
+          </section>
+
+          <div class="workspace-scroll" aria-label="기능 메뉴">
+            <div class="workspace-groups">
+              <section class="group" aria-labelledby="group-docs"><h2 class="group-title" id="group-docs">문서 준비</h2><div class="tools">
+                <button class="tool" type="button"><svg class="icon tool-icon sky"><use href="#i-files"/></svg><span class="tool-name">PDF 병합</span></button>
+                <button class="tool" type="button"><svg class="icon tool-icon blue"><use href="#i-output"/></svg><span class="tool-name">PDF 분리</span></button>
+                <button class="tool" type="button"><svg class="icon tool-icon amber"><use href="#i-printer"/></svg><span class="tool-name">인쇄용 변환</span></button>
+              </div></section>
+              <section class="group" aria-labelledby="group-review"><h2 class="group-title" id="group-review">정밀 검수</h2><div class="tools">
+                <button class="tool" type="button"><svg class="icon tool-icon rose"><use href="#i-search"/></svg><span class="tool-name">PDF 비교</span></button>
+              </div></section>
+              <section class="group" aria-labelledby="group-view"><h2 class="group-title" id="group-view">파일 확인</h2><div class="tools">
+                <button class="tool" type="button"><svg class="icon tool-icon emerald"><use href="#i-file-image"/></svg><span class="tool-name">뷰어</span></button>
+              </div></section>
+              <section class="group" aria-labelledby="group-image"><h2 class="group-title" id="group-image">이미지 제작</h2><div class="tools">
+                <button class="tool" type="button"><svg class="icon tool-icon pink"><use href="#i-film"/></svg><span class="tool-name">GIF 생성 <span class="beta">BETA</span></span></button>
+                <button class="tool" type="button"><svg class="icon tool-icon violet"><use href="#i-ruler"/></svg><span class="tool-name">크기 변경</span></button>
+                <button class="tool" type="button"><svg class="icon tool-icon fuchsia"><use href="#i-layers"/></svg><span class="tool-name">이어붙이기</span></button>
+                <button class="tool" type="button"><svg class="icon tool-icon orange"><use href="#i-scissors"/></svg><span class="tool-name">자르기</span></button>
+                <button class="tool" type="button"><svg class="icon tool-icon cyan"><use href="#i-code"/></svg><span class="tool-name">HTML 수집</span></button>
+              </div></section>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="mockup-badge">HOME CONCEPT · NATURAL LANGUAGE ASSISTANT</div>
+
+  <script>
+    const input = document.querySelector('#command-input');
+    const note = document.querySelector('#assistant-note');
+    const form = document.querySelector('#command-form');
+
+    document.querySelectorAll('[data-prompt]').forEach((button) => {
+      button.addEventListener('click', () => {
+        input.value = button.dataset.prompt;
+        input.focus();
+        note.textContent = '추천 명령을 입력했습니다. 화살표를 누르면 작업 계획을 만들어요.';
+        note.classList.add('active');
+      });
+    });
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const value = input.value.trim();
+      if (!value) {
+        note.textContent = '먼저 하고 싶은 작업을 입력해 주세요.';
+        note.classList.add('active');
+        input.focus();
+        return;
+      }
+      note.textContent = `“${value}” 작업 계획을 준비하는 시안입니다.`;
+      note.classList.add('active');
+    });
+  </script>
+</body>
+</html>

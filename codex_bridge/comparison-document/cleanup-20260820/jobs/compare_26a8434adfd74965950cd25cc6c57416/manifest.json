@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "packageId": "comparison_package_28506908213eb0a4",
+  "beforeFileName": "clean-native-before.pdf",
+  "afterFileName": "clean-native-after.pdf",
+  "pageCountBefore": 1,
+  "pageCountAfter": 1,
+  "renderDpi": 120,
+  "jpegQuality": 0.72,
+  "beforePdfBytes": 0,
+  "afterPdfBytes": 0,
+  "beforeImageBytes": 78334,
+  "afterImageBytes": 78675,
+  "evidenceBytes": 7488,
+  "detailImageBytes": 191686,
+  "detailImageCount": 2,
+  "detailRegions": [
+    {
+      "id": "detail_visual_fa13fad190cd922d",
+      "page": 1,
+      "label": "픽셀 변화 후보: 시각 변화 후보 · 0.264% changed",
+      "bbox": {
+        "x": 0.16708333333333336,
+        "y": 0.24705882352941178,
+        "width": 0.36,
+        "height": 0.2635294117647059
+      }
+    }
+  ],
+  "visualDiffRegionCount": 1,
+  "visualChangedPages": [
+    1
+  ],
+  "modelRouting": {
+    "initialModel": "gpt-5.6-luna",
+    "reasoningEffort": "high",
+    "reasons": [],
+    "mustExplainRegions": []
+  },
+  "combinedBytes": 356183,
+  "localHintCount": 0,
+  "pageAlignments": [
+    {
+      "page": 1,
+      "applied": false,
+      "offsetX": 0,
+      "offsetY": 0,
+      "matchedAnchors": 7,
+      "inlierAnchors": 7,
+      "confidence": 1,
+      "method": "text-anchors",
+      "reason": "no-translation"
+    }
+  ]
+}
